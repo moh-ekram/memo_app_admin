@@ -1,0 +1,1704 @@
+import { useMemo, useState } from 'react';
+import {
+  Calendar,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  FileSpreadsheet,
+  HardDrive,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+  Trophy,
+  Upload,
+  UserCheck,
+  X,
+} from 'lucide-react';
+import { useAuth } from '../../contexts/AuthContext';
+import { useToast } from '../../contexts/ToastContext';
+import {
+  downloadDriveWorkbookBuffer,
+  DriveAuthError,
+  extractDriveFolderId,
+  isCourseOrQbSpreadsheet,
+  listDriveFolderFiles,
+  parseExamWorkbookBuffer,
+  type ParsedExamWorkbookResult,
+} from '../../services/driveService';
+import {
+  deleteExamControl,
+  deleteExamCourse,
+  importParsedExamWorkbook,
+  saveExamControl,
+  saveExamCourse,
+  toggleCourseDefaultEnrolled,
+  toggleCoursePublished,
+  toggleExamControlPublished,
+  updateExamStatus,
+} from '../../services/memorizerService';
+import type {
+  DriveFileItem,
+  ExamControlItem,
+  ExamCourseCatalogItem,
+  ExamStatus,
+} from '../../types/memorizer';
+import { isSafeHttpUrl, sanitizeDocId } from '../../utils/firestore';
+import { ConfirmDialog } from '../ConfirmDialog';
+import { StatusBadge, examStatusToTone } from '../StatusBadge';
+
+interface ExamsHierarchyViewProps {
+  loading: boolean;
+  examsSourceUrl: string;
+  courses: ExamCourseCatalogItem[];
+  examControls: ExamControlItem[];
+  onCoursesChange: (next: ExamCourseCatalogItem[]) => void;
+  onExamControlsChange: (next: ExamControlItem[]) => void;
+  onCatalogVersionBumped: (nextVersion: number | null) => void;
+  onOpenExamLeaderboard: (examId: string) => void;
+}
+
+const EMPTY_COURSE_FORM: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'> = {
+  courseId: '',
+  title: '',
+  subtitle: '',
+  description: '',
+  sourceUrl: '',
+  isPublished: true,
+  defaultEnrolled: false,
+  sortOrder: 1,
+};
+
+const EMPTY_CONTROL_FORM: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
+  examId: '',
+  courseId: '',
+  title: '',
+  subject: 'General',
+  serialNumber: 1,
+  status: 'Upcoming',
+  examDate: '',
+  startTime: '10:00',
+  endTime: '11:00',
+  syllabus: '',
+  isPublished: true,
+};
+
+const SUGGESTED_SUBJECTS = ['English', 'Bangla', 'Math', 'GK', 'Model Test', 'General'];
+
+export function ExamsHierarchyView({
+  loading,
+  examsSourceUrl,
+  courses,
+  examControls,
+  onCoursesChange,
+  onExamControlsChange,
+  onCatalogVersionBumped,
+  onOpenExamLeaderboard,
+}: ExamsHierarchyViewProps) {
+  const { user, driveAccessToken, reconnectGoogleDrive, clearDriveToken, reconnectingDrive } =
+    useAuth();
+  const { showToast } = useToast();
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<ExamStatus | 'all'>('all');
+  const [collapsedCourses, setCollapsedCourses] = useState<Set<string>>(new Set());
+  const [collapsedSubgroups, setCollapsedSubgroups] = useState<Set<string>>(new Set());
+  const [subgroupFilterByCourse, setSubgroupFilterByCourse] = useState<Record<string, string>>({});
+
+  // Course modal
+  const [courseModalOpen, setCourseModalOpen] = useState(false);
+  const [courseForm, setCourseForm] = useState(EMPTY_COURSE_FORM);
+  const [editingCourseId, setEditingCourseId] = useState<string | null>(null);
+  const [savingCourse, setSavingCourse] = useState(false);
+  const [deletingCourse, setDeletingCourse] = useState<ExamCourseCatalogItem | null>(null);
+
+  // Exam modal
+  const [controlModalOpen, setControlModalOpen] = useState(false);
+  const [controlForm, setControlForm] = useState(EMPTY_CONTROL_FORM);
+  const [editingExamId, setEditingExamId] = useState<string | null>(null);
+  const [savingControl, setSavingControl] = useState(false);
+  const [deletingControl, setDeletingControl] = useState<ExamControlItem | null>(null);
+
+  // Inline routine editor
+  const [inlineEditId, setInlineEditId] = useState<string | null>(null);
+  const [inlineDraft, setInlineDraft] = useState({
+    serialNumber: 1,
+    subject: 'General',
+    examDate: '',
+    startTime: '',
+    endTime: '',
+    syllabus: '',
+  });
+
+  // Import from Drive / Excel modal
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [importSourceUrl, setImportSourceUrl] = useState(examsSourceUrl);
+  const [driveFolderFiles, setDriveFolderFiles] = useState<DriveFileItem[]>([]);
+  const [scanningImport, setScanningImport] = useState(false);
+  const [parsedResult, setParsedResult] = useState<ParsedExamWorkbookResult | null>(null);
+  const [importingToFirestore, setImportingToFirestore] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const courseIdsSet = useMemo(() => new Set(courses.map((c) => c.courseId)), [courses]);
+
+  const filteredExams = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return examControls.filter((exam) => {
+      if (statusFilter !== 'all' && exam.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        exam.title.toLowerCase().includes(q) ||
+        exam.subject.toLowerCase().includes(q) ||
+        exam.courseId.toLowerCase().includes(q) ||
+        exam.examId.toLowerCase().includes(q)
+      );
+    });
+  }, [examControls, statusFilter, searchQuery]);
+
+  // Orphaned exams whose courseId is not in examCourseCatalog
+  const orphanExams = useMemo(
+    () => filteredExams.filter((e) => !courseIdsSet.has(e.courseId)),
+    [filteredExams, courseIdsSet]
+  );
+
+  const toggleCourseCollapse = (courseId: string) => {
+    setCollapsedCourses((prev) => {
+      const next = new Set(prev);
+      if (next.has(courseId)) next.delete(courseId);
+      else next.add(courseId);
+      return next;
+    });
+  };
+
+  const toggleSubgroupCollapse = (key: string) => {
+    setCollapsedSubgroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  /* ---- Course Handlers ---- */
+  const openAddCourse = () => {
+    setEditingCourseId(null);
+    setCourseForm({ ...EMPTY_COURSE_FORM, sortOrder: courses.length + 1 });
+    setCourseModalOpen(true);
+  };
+
+  const openEditCourse = (c: ExamCourseCatalogItem) => {
+    setEditingCourseId(c.courseId);
+    setCourseForm({
+      courseId: c.courseId,
+      title: c.title,
+      subtitle: c.subtitle,
+      description: c.description,
+      sourceUrl: c.sourceUrl,
+      isPublished: c.isPublished,
+      defaultEnrolled: c.defaultEnrolled,
+      sortOrder: c.sortOrder,
+    });
+    setCourseModalOpen(true);
+  };
+
+  const handleSaveCourse = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user?.email || !user?.uid) return;
+    const sanitized = sanitizeDocId(courseForm.courseId);
+    if (!sanitized || !courseForm.title.trim()) {
+      showToast('Course ID and Title are required', 'error');
+      return;
+    }
+    if (courseForm.sourceUrl.trim() && !isSafeHttpUrl(courseForm.sourceUrl)) {
+      showToast('Invalid Source URL', 'error', 'Only http:// and https:// URLs are allowed.');
+      return;
+    }
+
+    setSavingCourse(true);
+    try {
+      const { courseId: savedId, nextVersion } = await saveExamCourse(
+        courseForm,
+        user.email,
+        user.uid
+      );
+      const nextItem: ExamCourseCatalogItem = {
+        ...courseForm,
+        courseId: savedId,
+        title: courseForm.title.trim(),
+        subtitle: courseForm.subtitle.trim(),
+        description: courseForm.description.trim(),
+        sourceUrl: courseForm.sourceUrl.trim(),
+        updatedBy: user.email,
+      };
+      const exists = courses.some((c) => c.courseId === savedId);
+      const updated = exists
+        ? courses.map((c) => (c.courseId === savedId ? nextItem : c))
+        : [...courses, nextItem];
+      onCoursesChange(
+        updated.sort((a, b) => a.sortOrder - b.sortOrder || a.title.localeCompare(b.title))
+      );
+      onCatalogVersionBumped(nextVersion);
+      showToast(exists ? 'Exam course updated' : 'Exam course created', 'success');
+      setCourseModalOpen(false);
+    } catch (err) {
+      showToast('Save failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSavingCourse(false);
+    }
+  };
+
+  const handleToggleCoursePublished = async (course: ExamCourseCatalogItem) => {
+    if (!user?.email || !user?.uid) return;
+    const nextPublished = !course.isPublished;
+    setBusyId(course.courseId);
+    try {
+      const nextVersion = await toggleCoursePublished(
+        course.courseId,
+        nextPublished,
+        user.email,
+        user.uid
+      );
+      onCoursesChange(
+        courses.map((c) =>
+          c.courseId === course.courseId ? { ...c, isPublished: nextPublished } : c
+        )
+      );
+      onCatalogVersionBumped(nextVersion);
+      showToast(
+        nextPublished ? 'Exam course activated' : 'Exam course deactivated',
+        'success',
+        course.title
+      );
+    } catch (err) {
+      showToast('Toggle failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleToggleDefaultEnrolled = async (course: ExamCourseCatalogItem) => {
+    if (!user?.email || !user?.uid) return;
+    const nextEnrolled = !course.defaultEnrolled;
+    setBusyId(course.courseId);
+    try {
+      const nextVersion = await toggleCourseDefaultEnrolled(
+        course.courseId,
+        nextEnrolled,
+        user.email,
+        user.uid
+      );
+      onCoursesChange(
+        courses.map((c) =>
+          c.courseId === course.courseId ? { ...c, defaultEnrolled: nextEnrolled } : c
+        )
+      );
+      onCatalogVersionBumped(nextVersion);
+      showToast(
+        nextEnrolled ? 'Auto-enroll enabled' : 'Auto-enroll disabled',
+        'success',
+        course.title
+      );
+    } catch (err) {
+      showToast('Toggle failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleConfirmDeleteCourse = async () => {
+    if (!deletingCourse || !user?.uid) return;
+    setBusyId(deletingCourse.courseId);
+    try {
+      const nextVersion = await deleteExamCourse(deletingCourse.courseId, user.uid);
+      onCoursesChange(courses.filter((c) => c.courseId !== deletingCourse.courseId));
+      onCatalogVersionBumped(nextVersion);
+      showToast('Exam course deleted', 'success', deletingCourse.title);
+      setDeletingCourse(null);
+    } catch (err) {
+      showToast('Delete failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  /* ---- Exam Handlers ---- */
+  const openAddControl = (defaultCourseId = '') => {
+    setEditingExamId(null);
+    const targetCourse = defaultCourseId || courses[0]?.courseId || '';
+    const countInCourse = examControls.filter((e) => e.courseId === targetCourse).length;
+    setControlForm({
+      ...EMPTY_CONTROL_FORM,
+      courseId: targetCourse,
+      serialNumber: countInCourse + 1,
+    });
+    setControlModalOpen(true);
+  };
+
+  const openEditControl = (item: ExamControlItem) => {
+    setEditingExamId(item.examId);
+    setControlForm({
+      examId: item.examId,
+      courseId: item.courseId,
+      title: item.title,
+      subject: item.subject || 'General',
+      serialNumber: item.serialNumber,
+      status: item.status,
+      examDate: item.examDate,
+      startTime: item.startTime,
+      endTime: item.endTime,
+      syllabus: item.syllabus,
+      isPublished: item.isPublished,
+    });
+    setControlModalOpen(true);
+  };
+
+  const handleSaveControl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user?.email || !user?.uid) return;
+    const sanitizedExam = sanitizeDocId(controlForm.examId);
+    const sanitizedCourse = sanitizeDocId(controlForm.courseId);
+    if (!sanitizedExam || !controlForm.title.trim()) {
+      showToast('Exam ID and title are required', 'error');
+      return;
+    }
+
+    setSavingControl(true);
+    try {
+      const { examId: savedId, nextVersion } = await saveExamControl(
+        controlForm,
+        user.email,
+        user.uid
+      );
+      const nextItem: ExamControlItem = {
+        ...controlForm,
+        examId: savedId,
+        courseId: sanitizedCourse,
+        title: controlForm.title.trim(),
+        subject: controlForm.subject.trim() || 'General',
+        syllabus: controlForm.syllabus.trim(),
+        updatedBy: user.email,
+      };
+      const exists = examControls.some((c) => c.examId === savedId);
+      const updated = exists
+        ? examControls.map((c) => (c.examId === savedId ? nextItem : c))
+        : [...examControls, nextItem];
+      onExamControlsChange(
+        updated.sort(
+          (a, b) => a.courseId.localeCompare(b.courseId) || a.serialNumber - b.serialNumber
+        )
+      );
+      onCatalogVersionBumped(nextVersion);
+      showToast(exists ? 'Exam updated' : 'Exam added', 'success');
+      setControlModalOpen(false);
+    } catch (err) {
+      showToast('Save failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSavingControl(false);
+    }
+  };
+
+  const handleQuickStatus = async (item: ExamControlItem, nextStatus: ExamStatus) => {
+    if (!user?.email || !user?.uid || item.status === nextStatus) return;
+    setBusyId(item.examId);
+    try {
+      const nextVersion = await updateExamStatus(item.examId, nextStatus, user.email, user.uid);
+      onExamControlsChange(
+        examControls.map((c) => (c.examId === item.examId ? { ...c, status: nextStatus } : c))
+      );
+      onCatalogVersionBumped(nextVersion);
+      showToast(`Exam marked ${nextStatus}`, 'success', item.title);
+    } catch (err) {
+      showToast('Status update failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleToggleExamPublished = async (item: ExamControlItem) => {
+    if (!user?.email || !user?.uid) return;
+    const nextPublished = !item.isPublished;
+    setBusyId(item.examId);
+    try {
+      const nextVersion = await toggleExamControlPublished(
+        item.examId,
+        nextPublished,
+        user.email,
+        user.uid
+      );
+      onExamControlsChange(
+        examControls.map((c) =>
+          c.examId === item.examId ? { ...c, isPublished: nextPublished } : c
+        )
+      );
+      onCatalogVersionBumped(nextVersion);
+      showToast(
+        nextPublished ? 'Exam activated' : 'Exam deactivated',
+        'success',
+        item.title
+      );
+    } catch (err) {
+      showToast('Toggle failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const openInlineRoutine = (item: ExamControlItem) => {
+    setInlineEditId(item.examId);
+    setInlineDraft({
+      serialNumber: item.serialNumber,
+      subject: item.subject || 'General',
+      examDate: item.examDate,
+      startTime: item.startTime,
+      endTime: item.endTime,
+      syllabus: item.syllabus,
+    });
+  };
+
+  const handleSaveInlineRoutine = async (item: ExamControlItem) => {
+    if (!user?.email || !user?.uid) return;
+    setBusyId(item.examId);
+    try {
+      const updatedInput: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
+        examId: item.examId,
+        courseId: item.courseId,
+        title: item.title,
+        status: item.status,
+        isPublished: item.isPublished,
+        serialNumber: inlineDraft.serialNumber,
+        subject: inlineDraft.subject.trim() || 'General',
+        examDate: inlineDraft.examDate,
+        startTime: inlineDraft.startTime,
+        endTime: inlineDraft.endTime,
+        syllabus: inlineDraft.syllabus,
+      };
+      const { nextVersion } = await saveExamControl(updatedInput, user.email, user.uid);
+      onExamControlsChange(
+        examControls
+          .map((c) => (c.examId === item.examId ? { ...c, ...updatedInput } : c))
+          .sort((a, b) => a.courseId.localeCompare(b.courseId) || a.serialNumber - b.serialNumber)
+      );
+      onCatalogVersionBumped(nextVersion);
+      setInlineEditId(null);
+      showToast('Routine updated', 'success', item.title);
+    } catch (err) {
+      showToast('Save failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleConfirmDeleteControl = async () => {
+    if (!deletingControl || !user?.uid) return;
+    setBusyId(deletingControl.examId);
+    try {
+      const nextVersion = await deleteExamControl(deletingControl.examId, user.uid);
+      onExamControlsChange(examControls.filter((c) => c.examId !== deletingControl.examId));
+      onCatalogVersionBumped(nextVersion);
+      showToast('Exam deleted', 'success', deletingControl.title);
+      setDeletingControl(null);
+    } catch (err) {
+      showToast('Delete failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  /* ---- Import / Sync Exams from Drive or Excel ---- */
+  const openImportModal = () => {
+    setImportSourceUrl(examsSourceUrl);
+    setDriveFolderFiles([]);
+    setParsedResult(null);
+    setImportError(null);
+    setImportModalOpen(true);
+  };
+
+  const handleScanImportSource = async (explicitToken?: string) => {
+    const url = importSourceUrl.trim();
+    if (!url) {
+      setImportError('Enter a Google Drive Folder URL, Google Sheet URL, or upload a local .xlsx file.');
+      return;
+    }
+    const token = explicitToken ?? driveAccessToken;
+    if (!token) {
+      setImportError('Google Drive authorization required. Click "Reconnect Google Drive".');
+      return;
+    }
+
+    setScanningImport(true);
+    setImportError(null);
+    setDriveFolderFiles([]);
+    setParsedResult(null);
+
+    try {
+      if (extractDriveFolderId(url)) {
+        const files = await listDriveFolderFiles(url, token);
+        const workbooks = files.filter(isCourseOrQbSpreadsheet);
+        if (workbooks.length === 0) {
+          setImportError('No .xlsx, .csv, or Google Sheet files found inside this Drive folder.');
+        } else {
+          setDriveFolderFiles(workbooks);
+        }
+      } else {
+        const buffer = await downloadDriveWorkbookBuffer(url, undefined, token);
+        const parsed = parseExamWorkbookBuffer(buffer, url);
+        setParsedResult(parsed);
+      }
+    } catch (err) {
+      if (err instanceof DriveAuthError) {
+        clearDriveToken();
+      }
+      setImportError(err instanceof Error ? err.message : 'Unable to scan Drive source.');
+    } finally {
+      setScanningImport(false);
+    }
+  };
+
+  const handleSelectDriveWorkbook = async (file: DriveFileItem) => {
+    if (!driveAccessToken) {
+      setImportError('Google Drive authorization expired. Reconnect Google Drive.');
+      return;
+    }
+    setScanningImport(true);
+    setImportError(null);
+    try {
+      const buffer = await downloadDriveWorkbookBuffer(file.id, file.mimeType, driveAccessToken);
+      const parsed = parseExamWorkbookBuffer(
+        buffer,
+        file.webViewLink || `https://drive.google.com/file/d/${file.id}/view`
+      );
+      setParsedResult(parsed);
+    } catch (err) {
+      if (err instanceof DriveAuthError) {
+        clearDriveToken();
+      }
+      setImportError(err instanceof Error ? err.message : 'Unable to parse selected workbook.');
+    } finally {
+      setScanningImport(false);
+    }
+  };
+
+  const handleLocalExcelUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImportError(null);
+    try {
+      const buffer = await file.arrayBuffer();
+      const parsed = parseExamWorkbookBuffer(buffer, '');
+      setParsedResult(parsed);
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Could not parse Excel/CSV file.');
+    }
+  };
+
+  const handleCommitImportedWorkbook = async () => {
+    if (!parsedResult || !user?.email || !user?.uid) return;
+    setImportingToFirestore(true);
+    try {
+      const nextVersion = await importParsedExamWorkbook(
+        parsedResult.courses,
+        parsedResult.exams,
+        user.email,
+        user.uid
+      );
+
+      // Merge locally
+      const courseMap = new Map(courses.map((c) => [c.courseId, c]));
+      parsedResult.courses.forEach((c) => {
+        courseMap.set(c.courseId, { ...c, updatedBy: user.email! });
+      });
+      onCoursesChange(
+        Array.from(courseMap.values()).sort(
+          (a, b) => a.sortOrder - b.sortOrder || a.title.localeCompare(b.title)
+        )
+      );
+
+      const examMap = new Map(examControls.map((ex) => [ex.examId, ex]));
+      parsedResult.exams.forEach((ex) => {
+        examMap.set(ex.examId, { ...ex, updatedBy: user.email! });
+      });
+      onExamControlsChange(
+        Array.from(examMap.values()).sort(
+          (a, b) => a.courseId.localeCompare(b.courseId) || a.serialNumber - b.serialNumber
+        )
+      );
+
+      onCatalogVersionBumped(nextVersion);
+      showToast(
+        'Exam workbook imported to Firestore',
+        'success',
+        `${parsedResult.courses.length} course(s), ${parsedResult.exams.length} exam(s)`
+      );
+      setImportModalOpen(false);
+    } catch (err) {
+      showToast('Import failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setImportingToFirestore(false);
+    }
+  };
+
+  const renderExamRow = (item: ExamControlItem) => {
+    const isBusy = busyId === item.examId;
+    const isEditingInline = inlineEditId === item.examId;
+
+    return (
+      <div
+        key={item.examId}
+        className="border-t border-slate-100 px-4 py-3 first:border-t-0 hover:bg-slate-50/50"
+      >
+        <div className="flex flex-col justify-between gap-3 xl:flex-row xl:items-center">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-mono text-xs font-semibold text-slate-500 tabular-nums">
+                #{item.serialNumber}
+              </span>
+              <span className="truncate text-sm font-medium text-slate-900">{item.title}</span>
+              <StatusBadge tone={examStatusToTone(item.status)} label={item.status} />
+              <StatusBadge
+                tone={item.isPublished ? 'published' : 'archive'}
+                label={item.isPublished ? 'Active' : 'Inactive'}
+              />
+            </div>
+
+            <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500">
+              <span>{item.subject}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono text-[11px]">{item.examId}</span>
+              <span aria-hidden="true">·</span>
+              <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                <Calendar className="h-3 w-3" />
+                {item.examDate || 'No date'}{' '}
+                {item.startTime && item.endTime ? `(${item.startTime}–${item.endTime})` : ''}
+              </span>
+            </div>
+
+            {!isEditingInline && item.syllabus && (
+              <p className="mt-1.5 line-clamp-1 text-xs text-slate-600">{item.syllabus}</p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {/* Inline Status Switcher */}
+            <div className="flex items-center gap-0.5 rounded-lg bg-slate-100 p-0.5">
+              {(['Running', 'Upcoming', 'Archive'] as const).map((statusOption) => {
+                const selected = item.status === statusOption;
+                return (
+                  <button
+                    key={statusOption}
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => handleQuickStatus(item, statusOption)}
+                    className={`min-h-[28px] rounded-md px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                      selected
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {statusOption}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => handleToggleExamPublished(item)}
+              className={`min-h-[32px] rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
+                item.isPublished
+                  ? 'border-slate-200 bg-white text-slate-700 hover:bg-amber-50'
+                  : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+              }`}
+            >
+              {item.isPublished ? 'Deactivate' : 'Activate'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => (isEditingInline ? setInlineEditId(null) : openInlineRoutine(item))}
+              className={`inline-flex min-h-[32px] items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
+                isEditingInline
+                  ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <Calendar className="h-3 w-3" />
+              Routine
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onOpenExamLeaderboard(item.examId)}
+              className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap"
+              title="Open exam leaderboard"
+            >
+              <Trophy className="h-3 w-3" />
+              Ranks
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openEditControl(item)}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+              aria-label={`Edit ${item.title}`}
+            >
+              <Pencil className="h-3.5 w-3.5" />
+            </button>
+
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => setDeletingControl(item)}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600"
+              aria-label={`Delete ${item.title}`}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Inline Routine Editor */}
+        {isEditingInline && (
+          <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3.5 space-y-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-5">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600">Serial #</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={inlineDraft.serialNumber}
+                  onChange={(e) =>
+                    setInlineDraft((d) => ({ ...d, serialNumber: Number(e.target.value) }))
+                  }
+                  className="mt-1 min-h-[34px] w-full rounded-md border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600">
+                  Subject / Subgroup
+                </label>
+                <input
+                  type="text"
+                  list="subject-suggestions"
+                  value={inlineDraft.subject}
+                  onChange={(e) => setInlineDraft((d) => ({ ...d, subject: e.target.value }))}
+                  className="mt-1 min-h-[34px] w-full rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600">Exam Date</label>
+                <input
+                  type="date"
+                  value={inlineDraft.examDate}
+                  onChange={(e) => setInlineDraft((d) => ({ ...d, examDate: e.target.value }))}
+                  className="mt-1 min-h-[34px] w-full rounded-md border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600">Start Time</label>
+                <input
+                  type="time"
+                  value={inlineDraft.startTime}
+                  onChange={(e) => setInlineDraft((d) => ({ ...d, startTime: e.target.value }))}
+                  className="mt-1 min-h-[34px] w-full rounded-md border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600">End Time</label>
+                <input
+                  type="time"
+                  value={inlineDraft.endTime}
+                  onChange={(e) => setInlineDraft((d) => ({ ...d, endTime: e.target.value }))}
+                  className="mt-1 min-h-[34px] w-full rounded-md border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs text-slate-900"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600">Syllabus</label>
+              <textarea
+                rows={2}
+                value={inlineDraft.syllabus}
+                onChange={(e) => setInlineDraft((d) => ({ ...d, syllabus: e.target.value }))}
+                className="mt-1 w-full rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setInlineEditId(null)}
+                className="min-h-[32px] rounded-md border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => handleSaveInlineRoutine(item)}
+                className="inline-flex min-h-[32px] items-center gap-1 rounded-md bg-indigo-600 px-3 py-1 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
+              >
+                <Check className="h-3.5 w-3.5" />
+                Save Routine
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Top Toolbar */}
+      <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:flex-1">
+            <div className="relative flex-1 sm:max-w-xs">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search exams, subjects, or courses..."
+                className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-slate-50 pl-9 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1">
+              {(['all', 'Running', 'Upcoming', 'Archive'] as const).map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setStatusFilter(st)}
+                  className={`min-h-[30px] rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                    statusFilter === st
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {st === 'all' ? 'All Statuses' : st}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={openImportModal}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100 whitespace-nowrap"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+              Import / Sync Exams
+            </button>
+            <button
+              type="button"
+              onClick={openAddCourse}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add Group
+            </button>
+            <button
+              type="button"
+              onClick={() => openAddControl()}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add Exam
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Grouped Hierarchy: Course (Group) -> Subject (Subgroup) -> Exam (Serial) */}
+      {loading ? (
+        <div className="space-y-4">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <div key={i} className="h-36 animate-pulse rounded-xl border border-slate-200 bg-white" />
+          ))}
+        </div>
+      ) : courses.length === 0 && filteredExams.length === 0 ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-12 text-center">
+          <p className="text-sm font-medium text-slate-800">No exam groups or exams yet</p>
+          <p className="mt-1 text-xs text-slate-500">
+            Import an Excel / Google Sheet workbook from Drive or create an Exam Course group to
+            begin organizing exams by subgroup and serial.
+          </p>
+          <div className="mt-4 flex flex-wrap justify-center gap-2">
+            <button
+              type="button"
+              onClick={openImportModal}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white hover:bg-indigo-700"
+            >
+              <FileSpreadsheet className="h-4 w-4" />
+              Import from Drive or Excel
+            </button>
+            <button
+              type="button"
+              onClick={openAddCourse}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <Plus className="h-4 w-4" />
+              Create Exam Group
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {courses.map((course) => {
+            const courseExams = filteredExams.filter((e) => e.courseId === course.courseId);
+            const isCollapsed = collapsedCourses.has(course.courseId);
+            const isBusy = busyId === course.courseId;
+            const safeSource = course.sourceUrl.trim() && isSafeHttpUrl(course.sourceUrl);
+
+            // Unique subgroups inside this course
+            const subgroups = Array.from(
+              new Set(courseExams.map((e) => e.subject || 'General'))
+            ).sort();
+            const activeSubgroupFilter = subgroupFilterByCourse[course.courseId] || 'all';
+            const visibleSubgroups =
+              activeSubgroupFilter === 'all'
+                ? subgroups
+                : subgroups.filter((s) => s === activeSubgroupFilter);
+
+            return (
+              <section
+                key={course.courseId}
+                className="overflow-hidden rounded-xl border border-slate-200 bg-white"
+              >
+                {/* Group Header */}
+                <div className="flex flex-col justify-between gap-3 bg-slate-50/70 px-5 py-4 lg:flex-row lg:items-center">
+                  <div className="flex min-w-0 items-start gap-3">
+                    <button
+                      type="button"
+                      onClick={() => toggleCourseCollapse(course.courseId)}
+                      className="mt-0.5 rounded-md p-1 text-slate-500 hover:bg-slate-200/70 hover:text-slate-900"
+                      aria-label={isCollapsed ? 'Expand course' : 'Collapse course'}
+                    >
+                      {isCollapsed ? (
+                        <ChevronRight className="h-4 w-4" />
+                      ) : (
+                        <ChevronDown className="h-4 w-4" />
+                      )}
+                    </button>
+
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="truncate font-display text-base font-semibold text-slate-900">
+                          {course.title}
+                        </h3>
+                        <StatusBadge
+                          tone={course.isPublished ? 'published' : 'archive'}
+                          label={course.isPublished ? 'Active' : 'Inactive'}
+                        />
+                        <span className="font-mono text-xs text-slate-500 tabular-nums">
+                          {courseExams.length} exam(s)
+                        </span>
+                      </div>
+                      <p className="mt-0.5 truncate text-xs text-slate-500">
+                        {course.subtitle ? `${course.subtitle} · ` : ''}
+                        <span className="font-mono">{course.courseId}</span>
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {safeSource && (
+                      <a
+                        href={course.sourceUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        Sheet
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleToggleDefaultEnrolled(course)}
+                      className={`inline-flex min-h-[32px] items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
+                        course.defaultEnrolled
+                          ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
+                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      <UserCheck className="h-3.5 w-3.5" />
+                      {course.defaultEnrolled ? 'Auto-Enroll' : 'Manual Enroll'}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleToggleCoursePublished(course)}
+                      className="min-h-[32px] rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                    >
+                      {course.isPublished ? 'Deactivate' : 'Activate'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => openAddControl(course.courseId)}
+                      className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-indigo-200 bg-white px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50 whitespace-nowrap"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Exam
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => openEditCourse(course)}
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                      aria-label={`Edit ${course.title}`}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => setDeletingCourse(course)}
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600"
+                      aria-label={`Delete ${course.title}`}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Expanded Course Body: Subgroup Filter & Subgroup Sections */}
+                {!isCollapsed && (
+                  <div className="border-t border-slate-200">
+                    {subgroups.length > 1 && (
+                      <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-100 bg-white px-5 py-2.5">
+                        <span className="mr-1 text-xs font-medium text-slate-500">
+                          Subgroup:
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSubgroupFilterByCourse((prev) => ({
+                              ...prev,
+                              [course.courseId]: 'all',
+                            }))
+                          }
+                          className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                            activeSubgroupFilter === 'all'
+                              ? 'bg-indigo-50 text-indigo-700'
+                              : 'text-slate-600 hover:bg-slate-100'
+                          }`}
+                        >
+                          All ({courseExams.length})
+                        </button>
+                        {subgroups.map((sg) => {
+                          const count = courseExams.filter(
+                            (e) => (e.subject || 'General') === sg
+                          ).length;
+                          const active = activeSubgroupFilter === sg;
+                          return (
+                            <button
+                              key={sg}
+                              type="button"
+                              onClick={() =>
+                                setSubgroupFilterByCourse((prev) => ({
+                                  ...prev,
+                                  [course.courseId]: sg,
+                                }))
+                              }
+                              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                                active
+                                  ? 'bg-indigo-50 text-indigo-700'
+                                  : 'text-slate-600 hover:bg-slate-100'
+                              }`}
+                            >
+                              {sg} ({count})
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {courseExams.length === 0 ? (
+                      <div className="px-5 py-6 text-center text-xs text-slate-500">
+                        No exams inside this group match the current filters.
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-slate-200">
+                        {visibleSubgroups.map((sg) => {
+                          const sgKey = `${course.courseId}::${sg}`;
+                          const sgCollapsed = collapsedSubgroups.has(sgKey);
+                          const sgExams = courseExams
+                            .filter((e) => (e.subject || 'General') === sg)
+                            .sort((a, b) => a.serialNumber - b.serialNumber);
+
+                          return (
+                            <div key={sgKey}>
+                              <button
+                                type="button"
+                                onClick={() => toggleSubgroupCollapse(sgKey)}
+                                className="flex w-full items-center justify-between bg-slate-50/40 px-5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                              >
+                                <span className="flex items-center gap-2">
+                                  {sgCollapsed ? (
+                                    <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                                  ) : (
+                                    <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                                  )}
+                                  {sg}
+                                </span>
+                                <span className="font-mono text-[11px] font-normal text-slate-500 tabular-nums">
+                                  {sgExams.length} exam(s)
+                                </span>
+                              </button>
+                              {!sgCollapsed && <div>{sgExams.map(renderExamRow)}</div>}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+            );
+          })}
+
+          {/* Unassigned / Other Exams */}
+          {orphanExams.length > 0 && (
+            <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+              <div className="bg-slate-50 px-5 py-3.5">
+                <h3 className="font-display text-sm font-semibold text-slate-900">
+                  Other / Unlinked Exams ({orphanExams.length})
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Exams whose <span className="font-mono">courseId</span> is not listed in{' '}
+                  <span className="font-mono">examCourseCatalog</span> yet.
+                </p>
+              </div>
+              <div>{orphanExams.map(renderExamRow)}</div>
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* Import / Sync Exams Modal */}
+      {importModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4 backdrop-blur-[1px]"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 shadow-xl space-y-5">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-display text-base font-semibold text-slate-900">
+                  Import / Sync Exams from Drive or Excel
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Parses <span className="font-mono">Courses</span>,{' '}
+                  <span className="font-mono">Exams/Routine</span>, and{' '}
+                  <span className="font-mono">Questions</span> sheets using SheetJS.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setImportModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Option A: Google Drive Folder or Sheet URL */}
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+              <label className="block text-xs font-medium text-slate-700">
+                1. Scan Google Drive Folder or Google Sheet / Excel URL
+              </label>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <input
+                  type="url"
+                  value={importSourceUrl}
+                  onChange={(e) => setImportSourceUrl(e.target.value)}
+                  placeholder="https://drive.google.com/... or https://docs.google.com/spreadsheets/..."
+                  className="min-h-[40px] flex-1 rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
+                />
+                {!driveAccessToken ? (
+                  <button
+                    type="button"
+                    disabled={reconnectingDrive}
+                    onClick={async () => {
+                      const token = await reconnectGoogleDrive();
+                      if (token && importSourceUrl.trim()) {
+                        await handleScanImportSource(token);
+                      }
+                    }}
+                    className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-medium text-amber-900 hover:bg-amber-100 whitespace-nowrap"
+                  >
+                    <HardDrive className="h-3.5 w-3.5" />
+                    Reconnect Drive
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={scanningImport}
+                    onClick={() => handleScanImportSource()}
+                    className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60 whitespace-nowrap"
+                  >
+                    {scanningImport ? 'Scanning...' : 'Scan Drive'}
+                  </button>
+                )}
+              </div>
+
+              {driveFolderFiles.length > 0 && (
+                <div className="pt-2">
+                  <p className="mb-1.5 text-xs font-medium text-slate-600">
+                    Select a workbook to parse:
+                  </p>
+                  <div className="max-h-40 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200 bg-white">
+                    {driveFolderFiles.map((file) => (
+                      <button
+                        key={file.id}
+                        type="button"
+                        disabled={scanningImport}
+                        onClick={() => handleSelectDriveWorkbook(file)}
+                        className="flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-indigo-50"
+                      >
+                        <span className="truncate font-medium text-slate-800">{file.name}</span>
+                        <span className="shrink-0 text-indigo-600">Parse →</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Option B: Local Excel Upload */}
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4">
+              <label className="block text-xs font-medium text-slate-700">
+                2. Or Upload Local <span className="font-mono">.xlsx / .csv</span> File
+              </label>
+              <label className="mt-2 inline-flex min-h-[38px] cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50">
+                <Upload className="h-3.5 w-3.5" />
+                Choose Workbook File
+                <input
+                  type="file"
+                  accept=".xlsx,.xls,.csv"
+                  onChange={handleLocalExcelUpload}
+                  className="sr-only"
+                />
+              </label>
+            </div>
+
+            {importError && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
+                {importError}
+              </div>
+            )}
+
+            {/* Preview Parsed Results */}
+            {parsedResult && (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-4 space-y-2">
+                <p className="text-xs font-semibold text-emerald-900">
+                  Workbook Parsed Successfully
+                </p>
+                <p className="text-xs text-emerald-800">
+                  Sheets: <span className="font-mono">{parsedResult.sheetNames.join(', ')}</span>
+                </p>
+                <div className="flex flex-wrap gap-4 pt-1 font-mono text-xs text-emerald-950 tabular-nums">
+                  <span>{parsedResult.courses.length} Course Group(s)</span>
+                  <span>{parsedResult.exams.length} Exam(s)</span>
+                  <span>
+                    {Object.values(parsedResult.questionCountsByExamId).reduce(
+                      (acc, n) => acc + n,
+                      0
+                    )}{' '}
+                    Question row(s)
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-3 border-t border-slate-100 pt-4">
+              <button
+                type="button"
+                onClick={() => setImportModalOpen(false)}
+                className="min-h-[40px] rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                disabled={!parsedResult || importingToFirestore}
+                onClick={handleCommitImportedWorkbook}
+                className="min-h-[40px] rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {importingToFirestore ? 'Importing...' : 'Import & Sync to Firestore'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Course Modal */}
+      {courseModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4 backdrop-blur-[1px]"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleSaveCourse}
+            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-base font-semibold text-slate-900">
+                {editingCourseId ? 'Edit Exam Course Group' : 'Add Exam Course Group'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setCourseModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700">Course ID</label>
+                  <input
+                    type="text"
+                    required
+                    disabled={Boolean(editingCourseId)}
+                    value={courseForm.courseId}
+                    onChange={(e) => setCourseForm({ ...courseForm, courseId: e.target.value })}
+                    placeholder="e.g. bcs_47_preliminary"
+                    className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs text-slate-900 disabled:bg-slate-50"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">Sort Order</label>
+                  <input
+                    type="number"
+                    value={courseForm.sortOrder}
+                    onChange={(e) =>
+                      setCourseForm({ ...courseForm, sortOrder: Number(e.target.value) })
+                    }
+                    className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm text-slate-900"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700">Title</label>
+                <input
+                  type="text"
+                  required
+                  value={courseForm.title}
+                  onChange={(e) => setCourseForm({ ...courseForm, title: e.target.value })}
+                  className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700">Subtitle</label>
+                <input
+                  type="text"
+                  value={courseForm.subtitle}
+                  onChange={(e) => setCourseForm({ ...courseForm, subtitle: e.target.value })}
+                  className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Excel / Google Sheet Source URL
+                </label>
+                <input
+                  type="url"
+                  value={courseForm.sourceUrl}
+                  onChange={(e) => setCourseForm({ ...courseForm, sourceUrl: e.target.value })}
+                  className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs text-slate-900"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700">Description</label>
+                <textarea
+                  rows={2}
+                  value={courseForm.description}
+                  onChange={(e) => setCourseForm({ ...courseForm, description: e.target.value })}
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900"
+                />
+              </div>
+
+              <div className="flex flex-wrap gap-5 pt-1">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-sm text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={courseForm.isPublished}
+                    onChange={(e) =>
+                      setCourseForm({ ...courseForm, isPublished: e.target.checked })
+                    }
+                    className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                  />
+                  Active in App
+                </label>
+                <label className="inline-flex cursor-pointer items-center gap-2 text-sm text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={courseForm.defaultEnrolled}
+                    onChange={(e) =>
+                      setCourseForm({ ...courseForm, defaultEnrolled: e.target.checked })
+                    }
+                    className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                  />
+                  Default Enrolled
+                </label>
+              </div>
+            </div>
+
+            <div className="mt-6 flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setCourseModalOpen(false)}
+                className="min-h-[40px] rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingCourse}
+                className="min-h-[40px] rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
+              >
+                {savingCourse ? 'Saving...' : 'Save Course'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Exam Control Modal */}
+      {controlModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4 backdrop-blur-[1px]"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleSaveControl}
+            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-base font-semibold text-slate-900">
+                {editingExamId ? 'Edit Exam' : 'Add Exam'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setControlModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700">Exam ID</label>
+                  <input
+                    type="text"
+                    required
+                    disabled={Boolean(editingExamId)}
+                    value={controlForm.examId}
+                    onChange={(e) => setControlForm({ ...controlForm, examId: e.target.value })}
+                    placeholder="e.g. bcs47_eng_01"
+                    className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs text-slate-900 disabled:bg-slate-50"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">Serial #</label>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    value={controlForm.serialNumber}
+                    onChange={(e) =>
+                      setControlForm({ ...controlForm, serialNumber: Number(e.target.value) })
+                    }
+                    className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm text-slate-900"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Course Group ID
+                  </label>
+                  <input
+                    type="text"
+                    list="exam-group-ids"
+                    value={controlForm.courseId}
+                    onChange={(e) => setControlForm({ ...controlForm, courseId: e.target.value })}
+                    className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs text-slate-900"
+                  />
+                  <datalist id="exam-group-ids">
+                    {courses.map((c) => (
+                      <option key={c.courseId} value={c.courseId}>
+                        {c.title}
+                      </option>
+                    ))}
+                  </datalist>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Subject / Subgroup
+                  </label>
+                  <input
+                    type="text"
+                    list="subject-suggestions"
+                    value={controlForm.subject}
+                    onChange={(e) => setControlForm({ ...controlForm, subject: e.target.value })}
+                    placeholder="English, Bangla, Math, GK..."
+                    className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900"
+                  />
+                  <datalist id="subject-suggestions">
+                    {SUGGESTED_SUBJECTS.map((s) => (
+                      <option key={s} value={s} />
+                    ))}
+                  </datalist>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700">Exam Title</label>
+                  <input
+                    type="text"
+                    required
+                    value={controlForm.title}
+                    onChange={(e) => setControlForm({ ...controlForm, title: e.target.value })}
+                    className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">Status</label>
+                  <select
+                    value={controlForm.status}
+                    onChange={(e) =>
+                      setControlForm({ ...controlForm, status: e.target.value as ExamStatus })
+                    }
+                    className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900"
+                  >
+                    <option value="Running">Running</option>
+                    <option value="Upcoming">Upcoming</option>
+                    <option value="Archive">Archive</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">Exam Date</label>
+                  <input
+                    type="date"
+                    value={controlForm.examDate}
+                    onChange={(e) => setControlForm({ ...controlForm, examDate: e.target.value })}
+                    className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">Start Time</label>
+                  <input
+                    type="time"
+                    value={controlForm.startTime}
+                    onChange={(e) => setControlForm({ ...controlForm, startTime: e.target.value })}
+                    className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">End Time</label>
+                  <input
+                    type="time"
+                    value={controlForm.endTime}
+                    onChange={(e) => setControlForm({ ...controlForm, endTime: e.target.value })}
+                    className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs text-slate-900"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700">Syllabus</label>
+                <textarea
+                  rows={2}
+                  value={controlForm.syllabus}
+                  onChange={(e) => setControlForm({ ...controlForm, syllabus: e.target.value })}
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900"
+                />
+              </div>
+
+              <label className="inline-flex cursor-pointer items-center gap-2 text-sm text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={controlForm.isPublished}
+                  onChange={(e) =>
+                    setControlForm({ ...controlForm, isPublished: e.target.checked })
+                  }
+                  className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                />
+                Active (visible in Android app)
+              </label>
+            </div>
+
+            <div className="mt-6 flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setControlModalOpen(false)}
+                className="min-h-[40px] rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingControl}
+                className="min-h-[40px] rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
+              >
+                {savingControl ? 'Saving...' : 'Save Exam'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Delete Confirmations */}
+      <ConfirmDialog
+        open={Boolean(deletingCourse)}
+        title="Delete exam course group?"
+        description={`Remove "${deletingCourse?.title}" (${deletingCourse?.courseId}) from examCourseCatalog?`}
+        confirmLabel="Delete Course"
+        loading={Boolean(deletingCourse && busyId === deletingCourse.courseId)}
+        onConfirm={handleConfirmDeleteCourse}
+        onCancel={() => setDeletingCourse(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deletingControl)}
+        title="Delete exam?"
+        description={`Remove "${deletingControl?.title}" (${deletingControl?.examId}) from examControls?`}
+        confirmLabel="Delete Exam"
+        loading={Boolean(deletingControl && busyId === deletingControl.examId)}
+        onConfirm={handleConfirmDeleteControl}
+        onCancel={() => setDeletingControl(null)}
+      />
+    </div>
+  );
+}

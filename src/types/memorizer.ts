@@ -73,12 +73,14 @@ export interface ExamControlItem {
   examId: string;
   courseId: string;
   title: string;
+  subject: string;
   serialNumber: number;
   status: ExamStatus;
   examDate: string; // YYYY-MM-DD
   startTime: string; // HH:mm
   endTime: string; // HH:mm
   syllabus: string;
+  isPublished: boolean;
   updatedBy?: string;
   updatedAt?: FirestoreDateValue;
 }
@@ -167,11 +169,23 @@ export const DEFAULT_GLOBAL_CONFIG: GlobalAppConfig = {
   forceCatalogRefreshAt: null,
 };
 
+export interface DriveFileItem {
+  id: string;
+  name: string;
+  mimeType: string;
+  modifiedTime?: string;
+  webViewLink?: string;
+  size?: string;
+}
+
 export type AdminSection =
   | 'overview'
-  | 'sources'
-  | 'catalog'
-  | 'courses'
+  | 'courses_catalog'
+  | 'exams'
   | 'users'
+  | 'books_catalog'
+  | 'qb_catalog'
+  | 'articles_catalog'
   | 'leaderboards'
+  | 'sources'
   | 'settings';

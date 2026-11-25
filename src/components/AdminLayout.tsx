@@ -1,11 +1,15 @@
 import React, { useState } from 'react';
 import {
+  BookMarked,
+  BookOpen,
   BookOpenCheck,
   CalendarClock,
   ChevronLeft,
   ChevronRight,
+  FileText,
   FolderKanban,
-  Layers,
+  HelpCircle,
+  HardDrive,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -16,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { useToast } from '../contexts/ToastContext';
 import type { AdminSection } from '../types/memorizer';
 
 export interface NavItem {
@@ -27,11 +32,14 @@ export interface NavItem {
 
 export const NAV_ITEMS: NavItem[] = [
   { id: 'overview', label: 'Overview', shortLabel: 'Overview', icon: LayoutDashboard },
-  { id: 'sources', label: 'Drive Sources', shortLabel: 'Sources', icon: FolderKanban },
-  { id: 'catalog', label: 'Content Catalog', shortLabel: 'Catalog', icon: Layers },
-  { id: 'courses', label: 'Courses & Exams', shortLabel: 'Exams', icon: CalendarClock },
+  { id: 'courses_catalog', label: 'Courses', shortLabel: 'Courses', icon: BookOpen },
+  { id: 'exams', label: 'Exams', shortLabel: 'Exams', icon: CalendarClock },
   { id: 'users', label: 'Users', shortLabel: 'Users', icon: Users },
+  { id: 'books_catalog', label: 'Books', shortLabel: 'Books', icon: BookMarked },
+  { id: 'qb_catalog', label: 'Question Bank', shortLabel: 'Q. Bank', icon: HelpCircle },
+  { id: 'articles_catalog', label: 'Articles', shortLabel: 'Articles', icon: FileText },
   { id: 'leaderboards', label: 'Leaderboards', shortLabel: 'Ranks', icon: Trophy },
+  { id: 'sources', label: 'Drive Sources', shortLabel: 'Sources', icon: FolderKanban },
   { id: 'settings', label: 'Global Config', shortLabel: 'Config', icon: Settings },
 ];
 
@@ -52,7 +60,9 @@ export function AdminLayout({
   isRefreshing,
   children,
 }: AdminLayoutProps) {
-  const { user, signOutUser } = useAuth();
+  const { user, signOutUser, driveAccessToken, reconnectGoogleDrive, reconnectingDrive } =
+    useAuth();
+  const { showToast } = useToast();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
@@ -61,6 +71,13 @@ export function AdminLayout({
   const handleNavClick = (section: AdminSection) => {
     onSelectSection(section);
     setMobileDrawerOpen(false);
+  };
+
+  const handleReconnectDrive = async () => {
+    const token = await reconnectGoogleDrive();
+    if (token) {
+      showToast('Google Drive connected', 'success', 'Read-only Drive scanning is active.');
+    }
   };
 
   return (
@@ -239,10 +256,28 @@ export function AdminLayout({
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-3">
-            <span className="hidden font-mono text-xs text-slate-500 sm:inline tabular-nums">
+          <div className="flex shrink-0 items-center gap-2.5">
+            <span className="hidden font-mono text-xs text-slate-500 lg:inline tabular-nums">
               Catalog v{catalogVersion}
             </span>
+
+            {!driveAccessToken ? (
+              <button
+                type="button"
+                onClick={handleReconnectDrive}
+                disabled={reconnectingDrive}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-900 transition-colors hover:bg-amber-100 disabled:opacity-60 whitespace-nowrap"
+              >
+                <HardDrive className="h-3.5 w-3.5" />
+                {reconnectingDrive ? 'Connecting...' : 'Reconnect Google Drive'}
+              </button>
+            ) : (
+              <span className="hidden items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 sm:inline-flex whitespace-nowrap">
+                <HardDrive className="h-3.5 w-3.5" />
+                Drive Connected
+              </span>
+            )}
+
             <button
               type="button"
               onClick={onRefreshAll}
@@ -288,9 +323,7 @@ export function AdminLayout({
           type="button"
           onClick={() => setMobileDrawerOpen(true)}
           className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
-            activeSection === 'users' ||
-            activeSection === 'leaderboards' ||
-            activeSection === 'settings'
+            !NAV_ITEMS.slice(0, 4).some((n) => n.id === activeSection)
               ? 'text-indigo-600'
               : 'text-slate-500'
           }`}

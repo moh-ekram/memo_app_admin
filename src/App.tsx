@@ -2,8 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { AdminLayout } from './components/AdminLayout';
 import { AuthGate } from './components/AuthGate';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { ContentCatalogView } from './components/views/ContentCatalogView';
-import { CoursesExamsView } from './components/views/CoursesExamsView';
+import { DriveCatalogView } from './components/views/DriveCatalogView';
+import { ExamsHierarchyView } from './components/views/ExamsHierarchyView';
 import { LeaderboardsView } from './components/views/LeaderboardsView';
 import { OverviewView } from './components/views/OverviewView';
 import { SettingsView } from './components/views/SettingsView';
@@ -36,6 +36,9 @@ function DashboardShell() {
   const { showToast } = useToast();
 
   const [activeSection, setActiveSection] = useState<AdminSection>('overview');
+  const [selectedLeaderboardExamId, setSelectedLeaderboardExamId] = useState<string | null>(
+    null
+  );
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -117,6 +120,11 @@ function DashboardShell() {
     }
   }, [isAuthorizedAdmin, loadAllData]);
 
+  const handleOpenExamLeaderboard = (examId: string) => {
+    setSelectedLeaderboardExamId(examId);
+    setActiveSection('leaderboards');
+  };
+
   return (
     <AdminLayout
       activeSection={activeSection}
@@ -139,16 +147,10 @@ function DashboardShell() {
         />
       )}
 
-      {activeSection === 'sources' && (
-        <SourcesView
-          loading={loading}
-          sources={sources}
-          onSourcesChange={setSources}
-        />
-      )}
-
-      {activeSection === 'catalog' && (
-        <ContentCatalogView
+      {activeSection === 'courses_catalog' && (
+        <DriveCatalogView
+          type="course"
+          folderUrl={sources.coursesDriveUrl || DEFAULT_CONTENT_SOURCES.coursesDriveUrl}
           loading={loading}
           items={contentCatalog}
           catalogError={catalogError}
@@ -158,14 +160,16 @@ function DashboardShell() {
         />
       )}
 
-      {activeSection === 'courses' && (
-        <CoursesExamsView
+      {activeSection === 'exams' && (
+        <ExamsHierarchyView
           loading={loading}
+          examsSourceUrl={sources.examsSourceUrl}
           courses={courses}
           examControls={examControls}
           onCoursesChange={setCourses}
           onExamControlsChange={setExamControls}
           onCatalogVersionBumped={handleCatalogVersionBumped}
+          onOpenExamLeaderboard={handleOpenExamLeaderboard}
         />
       )}
 
@@ -173,8 +177,59 @@ function DashboardShell() {
         <UsersView loading={loading} users={users} onUsersChange={setUsers} />
       )}
 
+      {activeSection === 'books_catalog' && (
+        <DriveCatalogView
+          type="book"
+          folderUrl={sources.booksDriveUrl || DEFAULT_CONTENT_SOURCES.booksDriveUrl}
+          loading={loading}
+          items={contentCatalog}
+          catalogError={catalogError}
+          onItemsChange={setContentCatalog}
+          onCatalogVersionBumped={handleCatalogVersionBumped}
+          onRetryLoad={() => loadAllData(true)}
+        />
+      )}
+
+      {activeSection === 'qb_catalog' && (
+        <DriveCatalogView
+          type="qb"
+          folderUrl={sources.questionBankDriveUrl || DEFAULT_CONTENT_SOURCES.questionBankDriveUrl}
+          loading={loading}
+          items={contentCatalog}
+          catalogError={catalogError}
+          onItemsChange={setContentCatalog}
+          onCatalogVersionBumped={handleCatalogVersionBumped}
+          onRetryLoad={() => loadAllData(true)}
+        />
+      )}
+
+      {activeSection === 'articles_catalog' && (
+        <DriveCatalogView
+          type="article"
+          folderUrl={sources.articlesSourceUrl}
+          loading={loading}
+          items={contentCatalog}
+          catalogError={catalogError}
+          onItemsChange={setContentCatalog}
+          onCatalogVersionBumped={handleCatalogVersionBumped}
+          onRetryLoad={() => loadAllData(true)}
+        />
+      )}
+
       {activeSection === 'leaderboards' && (
-        <LeaderboardsView courses={courses} examControls={examControls} />
+        <LeaderboardsView
+          initialExamId={selectedLeaderboardExamId}
+          courses={courses}
+          examControls={examControls}
+        />
+      )}
+
+      {activeSection === 'sources' && (
+        <SourcesView
+          loading={loading}
+          sources={sources}
+          onSourcesChange={setSources}
+        />
       )}
 
       {activeSection === 'settings' && (

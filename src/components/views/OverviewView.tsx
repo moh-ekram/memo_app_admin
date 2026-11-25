@@ -1,14 +1,13 @@
 import { useEffect, useState } from 'react';
 import {
   ArrowRight,
+  BookMarked,
+  BookOpen,
   CalendarCheck2,
   ExternalLink,
-  FolderOpen,
-  Layers,
+  HelpCircle,
   Megaphone,
-  ShieldCheck,
   Users,
-  UserX,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -61,6 +60,10 @@ export function OverviewView({
   const activeAdmins = users.filter((u) => u.isAdmin || u.role === 'admin').length;
   const suspendedUsers = users.filter((u) => u.isSuspended).length;
 
+  const courseItems = contentCatalog.filter((c) => c.type === 'course');
+  const bookItems = contentCatalog.filter((c) => c.type === 'book');
+  const qbItems = contentCatalog.filter((c) => c.type === 'qb');
+
   const sourceEntries = [
     { key: 'coursesDriveUrl', label: 'Courses Folder', url: sources.coursesDriveUrl },
     {
@@ -73,9 +76,7 @@ export function OverviewView({
     { key: 'articlesSourceUrl', label: 'Articles Source', url: sources.articlesSourceUrl },
     { key: 'examsSourceUrl', label: 'Exams Source', url: sources.examsSourceUrl },
   ];
-  const configuredSourcesCount = sourceEntries.filter((s) => s.url.trim().length > 0).length;
 
-  const publishedCatalogCount = contentCatalog.filter((c) => c.isPublished).length;
   const publishedCoursesCount = courses.filter((c) => c.isPublished).length;
   const runningExamsCount = examControls.filter((e) => e.status === 'Running').length;
 
@@ -107,39 +108,39 @@ export function OverviewView({
 
   const summaryCards = [
     {
-      label: 'Total Users',
+      label: 'Courses',
+      value: `${courseItems.filter((c) => c.isPublished).length} / ${courseItems.length}`,
+      subtext: 'Active / total Drive courses',
+      icon: BookOpen,
+      onClick: () => onNavigate('courses_catalog'),
+    },
+    {
+      label: 'Exams & Running',
+      value: `${publishedCoursesCount} / ${runningExamsCount}`,
+      subtext: `${examControls.length} scheduled exams`,
+      icon: CalendarCheck2,
+      onClick: () => onNavigate('exams'),
+    },
+    {
+      label: 'Users',
       value: totalUsers,
       subtext: `${activeAdmins} admins · ${suspendedUsers} suspended`,
       icon: Users,
       onClick: () => onNavigate('users'),
     },
     {
-      label: 'Content Catalog',
-      value: `${publishedCatalogCount} / ${contentCatalog.length}`,
-      subtext: 'Published items across 4 tabs',
-      icon: Layers,
-      onClick: () => onNavigate('catalog'),
+      label: 'Books',
+      value: `${bookItems.filter((b) => b.isPublished).length} / ${bookItems.length}`,
+      subtext: 'Active / total Drive books',
+      icon: BookMarked,
+      onClick: () => onNavigate('books_catalog'),
     },
     {
-      label: 'Drive & Sheet Sources',
-      value: `${configuredSourcesCount} / ${sourceEntries.length}`,
-      subtext: `Catalog v${sources.catalogVersion} · ${sources.extraSources.length} extra`,
-      icon: FolderOpen,
-      onClick: () => onNavigate('sources'),
-    },
-    {
-      label: 'Exam Courses & Running',
-      value: `${publishedCoursesCount} / ${runningExamsCount}`,
-      subtext: `${courses.length} courses · ${examControls.length} controls`,
-      icon: CalendarCheck2,
-      onClick: () => onNavigate('courses'),
-    },
-    {
-      label: 'Suspended Accounts',
-      value: suspendedUsers,
-      subtext: `${users.filter((u) => Date.now() - u.lastActiveAt < 86400000).length} active in 24h`,
-      icon: suspendedUsers > 0 ? UserX : ShieldCheck,
-      onClick: () => onNavigate('users'),
+      label: 'Question Bank',
+      value: `${qbItems.filter((q) => q.isPublished).length} / ${qbItems.length}`,
+      subtext: 'Active / total Q.Banks',
+      icon: HelpCircle,
+      onClick: () => onNavigate('qb_catalog'),
     },
   ];
 
@@ -191,7 +192,7 @@ export function OverviewView({
                 Remote Drive &amp; Sheet Folders
               </h2>
               <p className="mt-0.5 text-xs text-slate-500">
-                Jump directly to content folders controlled from{' '}
+                Catalog v{sources.catalogVersion} · Controlled from{' '}
                 <span className="font-mono">appConfig/sources</span>
               </p>
             </div>
@@ -311,7 +312,7 @@ export function OverviewView({
             </h2>
             <button
               type="button"
-              onClick={() => onNavigate('courses')}
+              onClick={() => onNavigate('exams')}
               className="text-xs font-medium text-indigo-600 hover:text-indigo-700"
             >
               Manage Exams
@@ -336,8 +337,7 @@ export function OverviewView({
                       #{exam.serialNumber} {exam.title}
                     </p>
                     <p className="mt-0.5 truncate text-xs text-slate-500">
-                      {exam.courseId || 'Unassigned'} · {exam.examDate || 'No date'}{' '}
-                      {exam.startTime ? `${exam.startTime}–${exam.endTime}` : ''}
+                      {exam.courseId || 'Unassigned'} · {exam.subject} · {exam.examDate || 'No date'}
                     </p>
                   </div>
                   <StatusBadge tone={examStatusToTone(exam.status)} label={exam.status} />

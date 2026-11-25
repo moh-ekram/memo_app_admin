@@ -20,16 +20,21 @@ import { StatusBadge } from '../StatusBadge';
 type LeaderboardMode = 'exam' | 'course';
 
 interface LeaderboardsViewProps {
+  initialExamId?: string | null;
   courses: ExamCourseCatalogItem[];
   examControls: ExamControlItem[];
 }
 
-export function LeaderboardsView({ courses, examControls }: LeaderboardsViewProps) {
+export function LeaderboardsView({
+  initialExamId,
+  courses,
+  examControls,
+}: LeaderboardsViewProps) {
   const { showToast } = useToast();
   const [mode, setMode] = useState<LeaderboardMode>('exam');
 
-  const [selectedId, setSelectedId] = useState<string>('');
-  const [manualId, setManualId] = useState<string>('');
+  const [selectedId, setSelectedId] = useState<string>(initialExamId || '');
+  const [manualId, setManualId] = useState<string>(initialExamId || '');
   const [loadingEntries, setLoadingEntries] = useState(false);
 
   const [examEntries, setExamEntries] = useState<ExamLeaderboardEntry[]>([]);
@@ -41,7 +46,14 @@ export function LeaderboardsView({ courses, examControls }: LeaderboardsViewProp
   } | null>(null);
   const [deletingBusy, setDeletingBusy] = useState(false);
 
-  // Sync default selection when catalogs load
+  useEffect(() => {
+    if (initialExamId) {
+      setMode('exam');
+      setSelectedId(initialExamId);
+      setManualId(initialExamId);
+    }
+  }, [initialExamId]);
+
   useEffect(() => {
     if (mode === 'exam' && !selectedId && examControls.length > 0) {
       setSelectedId(examControls[0].examId);

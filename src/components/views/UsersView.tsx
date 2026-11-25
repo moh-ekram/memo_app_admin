@@ -23,7 +23,7 @@ import { formatDateTime, formatRelativeTime, isPrimaryAdminEmail } from '../../u
 import { ConfirmDialog } from '../ConfirmDialog';
 import { StatusBadge } from '../StatusBadge';
 
-type UserFilter = 'all' | 'admins' | 'suspended';
+type UserFilter = 'all' | 'active' | 'admins' | 'suspended';
 
 interface UsersViewProps {
   loading: boolean;
@@ -56,6 +56,7 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
   const counts = useMemo(
     () => ({
       all: users.length,
+      active: users.filter((u) => !u.isSuspended).length,
       admins: users.filter((u) => u.isAdmin || u.role === 'admin').length,
       suspended: users.filter((u) => u.isSuspended).length,
     }),
@@ -65,6 +66,7 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
   const filteredUsers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return users.filter((u) => {
+      if (filter === 'active' && u.isSuspended) return false;
       if (filter === 'admins' && !(u.isAdmin || u.role === 'admin')) return false;
       if (filter === 'suspended' && !u.isSuspended) return false;
       if (!q) return true;
@@ -90,7 +92,7 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
         users.map((u) => (u.uid === target.uid ? { ...u, isSuspended: nextSuspended } : u))
       );
       showToast(
-        nextSuspended ? 'User suspended' : 'User suspension lifted',
+        nextSuspended ? 'User suspended' : 'User activated',
         'success',
         target.displayName || target.email || target.uid
       );
@@ -203,6 +205,26 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
 
   return (
     <div className="space-y-5">
+      {/* Summary Strip */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {[
+          { label: 'Total Users', value: counts.all },
+          { label: 'Active', value: counts.active },
+          { label: 'Admins', value: counts.admins },
+          { label: 'Suspended', value: counts.suspended },
+        ].map((stat) => (
+          <div
+            key={stat.label}
+            className="rounded-xl border border-slate-200 bg-white px-4 py-3.5"
+          >
+            <p className="text-xs font-medium text-slate-500">{stat.label}</p>
+            <p className="mt-1 font-display text-xl font-semibold text-slate-900 tabular-nums">
+              {loading ? '—' : stat.value}
+            </p>
+          </div>
+        ))}
+      </div>
+
       {/* Search & Filter Toolbar */}
       <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="relative flex-1 sm:max-w-sm">
@@ -216,10 +238,11 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
           />
         </div>
 
-        <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+        <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1">
           {(
             [
               { id: 'all', label: `All (${counts.all})` },
+              { id: 'active', label: `Active (${counts.active})` },
               { id: 'admins', label: `Admins (${counts.admins})` },
               { id: 'suspended', label: `Suspended (${counts.suspended})` },
             ] as const
@@ -296,7 +319,10 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
                               label={isPrimary ? 'Primary Admin' : 'Admin'}
                             />
                           )}
-                          {u.isSuspended && <StatusBadge tone="suspended" label="Suspended" />}
+                          <StatusBadge
+                            tone={u.isSuspended ? 'suspended' : 'published'}
+                            label={u.isSuspended ? 'Suspended' : 'Active'}
+                          />
                         </div>
                       </td>
                       <td className="px-4 py-3 text-right font-mono text-xs text-slate-700 tabular-nums">
@@ -314,6 +340,50 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
                         <div className="flex items-center justify-end gap-1">
                           <button
                             type="button"
+                            disabled={busy || isPrimary}
+                            onClick={() => handleToggleSuspend(u)}
+                            className={`inline-flex min-h-[32px] items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-35 whitespace-nowrap ${
+                              u.isSuspended
+                                ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                : 'border-slate-200 bg-white text-amber-700 hover:bg-amber-50'
+                            }`}
+                            title={isPrimary ? 'Primary admin protected' : undefined}
+                          >
+                            {u.isSuspended ? (
+                              <>
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                Activate
+                              </>
+                            ) : (
+                              <>
+                                <Ban className="h-3.5 w-3.5" />
+                                Suspend
+                              </>
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={busy || (isPrimary && isAdminUser)}
+                            onClick={() => handleToggleAdmin(u)}
+                            className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 disabled:cursor-not-allowed disabled:opacity-35 whitespace-nowrap"
+                            title={isPrimary ? 'Primary admin protected' : undefined}
+                          >
+                            {isAdminUser ? (
+                              <>
+                                <ShieldOff className="h-3.5 w-3.5" />
+                                Remove Admin
+                              </>
+                            ) : (
+                              <>
+                                <Shield className="h-3.5 w-3.5" />
+                                Make Admin
+                              </>
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
                             onClick={() => openActivityDrawer(u)}
                             className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                             title="View Activity"
@@ -321,6 +391,7 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
                             <Activity className="h-3.5 w-3.5 text-indigo-600" />
                             Activity
                           </button>
+
                           <button
                             type="button"
                             onClick={() => openEditModal(u)}
@@ -330,50 +401,7 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
                           >
                             <Pencil className="h-3.5 w-3.5" />
                           </button>
-                          <button
-                            type="button"
-                            disabled={busy || (isPrimary && isAdminUser)}
-                            onClick={() => handleToggleAdmin(u)}
-                            className="inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-500 hover:bg-indigo-50 hover:text-indigo-700 disabled:cursor-not-allowed disabled:opacity-35"
-                            title={
-                              isPrimary
-                                ? 'Primary admin protected'
-                                : isAdminUser
-                                  ? 'Demote admin'
-                                  : 'Promote to admin'
-                            }
-                            aria-label={isAdminUser ? 'Demote admin' : 'Promote to admin'}
-                          >
-                            {isAdminUser ? (
-                              <ShieldOff className="h-3.5 w-3.5" />
-                            ) : (
-                              <Shield className="h-3.5 w-3.5" />
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy || isPrimary}
-                            onClick={() => handleToggleSuspend(u)}
-                            className={`inline-flex h-8 w-8 items-center justify-center rounded-md disabled:cursor-not-allowed disabled:opacity-35 ${
-                              u.isSuspended
-                                ? 'text-emerald-600 hover:bg-emerald-50'
-                                : 'text-amber-600 hover:bg-amber-50'
-                            }`}
-                            title={
-                              isPrimary
-                                ? 'Primary admin protected'
-                                : u.isSuspended
-                                  ? 'Unsuspend user'
-                                  : 'Suspend user'
-                            }
-                            aria-label={u.isSuspended ? 'Unsuspend user' : 'Suspend user'}
-                          >
-                            {u.isSuspended ? (
-                              <CheckCircle2 className="h-3.5 w-3.5" />
-                            ) : (
-                              <Ban className="h-3.5 w-3.5" />
-                            )}
-                          </button>
+
                           <button
                             type="button"
                             disabled={busy || isPrimary}
@@ -412,10 +440,7 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
             const busy = busyUid === u.uid;
 
             return (
-              <div
-                key={u.uid}
-                className="rounded-xl border border-slate-200 bg-white p-4"
-              >
+              <div key={u.uid} className="rounded-xl border border-slate-200 bg-white p-4">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <p className="truncate text-sm font-semibold text-slate-900">
@@ -429,7 +454,10 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
                     {isAdminUser && (
                       <StatusBadge tone="admin" label={isPrimary ? 'Primary' : 'Admin'} />
                     )}
-                    {u.isSuspended && <StatusBadge tone="suspended" label="Suspended" />}
+                    <StatusBadge
+                      tone={u.isSuspended ? 'suspended' : 'published'}
+                      label={u.isSuspended ? 'Suspended' : 'Active'}
+                    />
                   </div>
                 </div>
 
@@ -450,7 +478,7 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
                     className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                   >
                     <Activity className="h-3.5 w-3.5 text-indigo-600" />
-                    View Activity
+                    Activity
                   </button>
                   <button
                     type="button"
@@ -466,7 +494,7 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
                     onClick={() => handleToggleAdmin(u)}
                     className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
                   >
-                    {isAdminUser ? 'Demote' : 'Make Admin'}
+                    {isAdminUser ? 'Remove Admin' : 'Make Admin'}
                   </button>
                   <button
                     type="button"
@@ -474,7 +502,7 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
                     onClick={() => handleToggleSuspend(u)}
                     className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
                   >
-                    {u.isSuspended ? 'Unsuspend' : 'Suspend'}
+                    {u.isSuspended ? 'Activate' : 'Suspend'}
                   </button>
                   <button
                     type="button"
