@@ -1,12 +1,14 @@
 import { useMemo, useState } from 'react';
 import {
   Calendar,
+  Check,
   ExternalLink,
   Eye,
   EyeOff,
   Pencil,
   Plus,
   Trash2,
+  UserCheck,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
@@ -16,6 +18,7 @@ import {
   deleteExamCourse,
   saveExamControl,
   saveExamCourse,
+  toggleCourseDefaultEnrolled,
   toggleCoursePublished,
   updateExamStatus,
 } from '../../services/memorizerService';
@@ -36,6 +39,7 @@ interface CoursesExamsViewProps {
   examControls: ExamControlItem[];
   onCoursesChange: (next: ExamCourseCatalogItem[]) => void;
   onExamControlsChange: (next: ExamControlItem[]) => void;
+  onCatalogVersionBumped: (nextVersion: number | null) => void;
 }
 
 const EMPTY_COURSE_FORM: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'> = {
@@ -67,6 +71,7 @@ export function CoursesExamsView({
   examControls,
   onCoursesChange,
   onExamControlsChange,
+  onCatalogVersionBumped,
 }: CoursesExamsViewProps) {
   const { user } = useAuth();
   const { showToast } = useToast();
@@ -88,6 +93,22 @@ export function CoursesExamsView({
   const [savingControl, setSavingControl] = useState(false);
   const [deletingControl, setDeletingControl] = useState<ExamControlItem | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  // Inline routine editor state
+  const [inlineEditId, setInlineEditId] = useState<string | null>(null);
+  const [inlineDraft, setInlineDraft] = useState<{
+    serialNumber: number;
+    examDate: string;
+    startTime: string;
+    endTime: string;
+    syllabus: string;
+  }>({
+    serialNumber: 1,
+    examDate: '',
+    startTime: '',
+    endTime: '',
+    syllabus: '',
+  });
 
   const courseOptions = useMemo(() => {
     const map = new Map<string, string>();
@@ -131,7 +152,7 @@ export function CoursesExamsView({
 
   const handleSaveCourse = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user?.email) return;
+    if (!user?.email || !user?.uid) return;
     const sanitized = sanitizeDocId(courseForm.courseId);
     if (!sanitized) {
       showToast('Course ID is required', 'error');
@@ -148,7 +169,11 @@ export function CoursesExamsView({
 
     setSavingCourse(true);
     try {
-      const savedId = await saveExamCourse(courseForm, user.email);
+      const { courseId: savedId, nextVersion } = await saveExamCourse(
+        courseForm,
+        user.email,
+        user.uid
+      );
       const nextItem: ExamCourseCatalogItem = {
         ...courseForm,
         courseId: savedId,
@@ -165,6 +190,7 @@ export function CoursesExamsView({
       onCoursesChange(
         updatedList.sort((a, b) => a.sortOrder - b.sortOrder || a.title.localeCompare(b.title))
       );
+      onCatalogVersionBumped(nextVersion);
       showToast(exists ? 'Exam course updated' : 'Exam course created', 'success');
       setCourseModalOpen(false);
     } catch (err) {
@@ -175,16 +201,22 @@ export function CoursesExamsView({
   };
 
   const handleTogglePublished = async (course: ExamCourseCatalogItem) => {
-    if (!user?.email) return;
+    if (!user?.email || !user?.uid) return;
     const nextPublished = !course.isPublished;
     setBusyId(course.courseId);
     try {
-      await toggleCoursePublished(course.courseId, nextPublished, user.email);
+      const nextVersion = await toggleCoursePublished(
+        course.courseId,
+        nextPublished,
+        user.email,
+        user.uid
+      );
       onCoursesChange(
         courses.map((c) =>
           c.courseId === course.courseId ? { ...c, isPublished: nextPublished } : c
         )
       );
+      onCatalogVersionBumped(nextVersion);
       showToast(
         nextPublished ? 'Course published' : 'Course unpublished',
         'success',
@@ -197,12 +229,42 @@ export function CoursesExamsView({
     }
   };
 
+  const handleToggleDefaultEnrolled = async (course: ExamCourseCatalogItem) => {
+    if (!user?.email || !user?.uid) return;
+    const nextEnrolled = !course.defaultEnrolled;
+    setBusyId(course.courseId);
+    try {
+      const nextVersion = await toggleCourseDefaultEnrolled(
+        course.courseId,
+        nextEnrolled,
+        user.email,
+        user.uid
+      );
+      onCoursesChange(
+        courses.map((c) =>
+          c.courseId === course.courseId ? { ...c, defaultEnrolled: nextEnrolled } : c
+        )
+      );
+      onCatalogVersionBumped(nextVersion);
+      showToast(
+        nextEnrolled ? 'Auto-enroll enabled' : 'Auto-enroll disabled',
+        'success',
+        course.title
+      );
+    } catch (err) {
+      showToast('Update failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleConfirmDeleteCourse = async () => {
-    if (!deletingCourse) return;
+    if (!deletingCourse || !user?.uid) return;
     setBusyId(deletingCourse.courseId);
     try {
-      await deleteExamCourse(deletingCourse.courseId);
+      const nextVersion = await deleteExamCourse(deletingCourse.courseId, user.uid);
       onCoursesChange(courses.filter((c) => c.courseId !== deletingCourse.courseId));
+      onCatalogVersionBumped(nextVersion);
       showToast('Exam course deleted', 'success', deletingCourse.title);
       setDeletingCourse(null);
     } catch (err) {
@@ -238,9 +300,51 @@ export function CoursesExamsView({
     setControlModalOpen(true);
   };
 
+  const openInlineRoutine = (item: ExamControlItem) => {
+    setInlineEditId(item.examId);
+    setInlineDraft({
+      serialNumber: item.serialNumber,
+      examDate: item.examDate,
+      startTime: item.startTime,
+      endTime: item.endTime,
+      syllabus: item.syllabus,
+    });
+  };
+
+  const handleSaveInlineRoutine = async (item: ExamControlItem) => {
+    if (!user?.email || !user?.uid) return;
+    setBusyId(item.examId);
+    try {
+      const updatedInput: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
+        examId: item.examId,
+        courseId: item.courseId,
+        title: item.title,
+        status: item.status,
+        serialNumber: inlineDraft.serialNumber,
+        examDate: inlineDraft.examDate,
+        startTime: inlineDraft.startTime,
+        endTime: inlineDraft.endTime,
+        syllabus: inlineDraft.syllabus,
+      };
+      const { nextVersion } = await saveExamControl(updatedInput, user.email, user.uid);
+      onExamControlsChange(
+        examControls
+          .map((c) => (c.examId === item.examId ? { ...c, ...updatedInput } : c))
+          .sort((a, b) => a.courseId.localeCompare(b.courseId) || a.serialNumber - b.serialNumber)
+      );
+      onCatalogVersionBumped(nextVersion);
+      setInlineEditId(null);
+      showToast('Routine schedule updated', 'success', item.title);
+    } catch (err) {
+      showToast('Save failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleSaveControl = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user?.email) return;
+    if (!user?.email || !user?.uid) return;
     const sanitizedExam = sanitizeDocId(controlForm.examId);
     const sanitizedCourse = sanitizeDocId(controlForm.courseId);
     if (!sanitizedExam || !controlForm.title.trim()) {
@@ -250,7 +354,11 @@ export function CoursesExamsView({
 
     setSavingControl(true);
     try {
-      const savedId = await saveExamControl(controlForm, user.email);
+      const { examId: savedId, nextVersion } = await saveExamControl(
+        controlForm,
+        user.email,
+        user.uid
+      );
       const nextItem: ExamControlItem = {
         ...controlForm,
         examId: savedId,
@@ -268,6 +376,7 @@ export function CoursesExamsView({
           (a, b) => a.courseId.localeCompare(b.courseId) || a.serialNumber - b.serialNumber
         )
       );
+      onCatalogVersionBumped(nextVersion);
       showToast(exists ? 'Exam control updated' : 'Exam control created', 'success');
       setControlModalOpen(false);
     } catch (err) {
@@ -278,13 +387,14 @@ export function CoursesExamsView({
   };
 
   const handleQuickStatus = async (item: ExamControlItem, nextStatus: ExamStatus) => {
-    if (!user?.email || item.status === nextStatus) return;
+    if (!user?.email || !user?.uid || item.status === nextStatus) return;
     setBusyId(item.examId);
     try {
-      await updateExamStatus(item.examId, nextStatus, user.email);
+      const nextVersion = await updateExamStatus(item.examId, nextStatus, user.email, user.uid);
       onExamControlsChange(
         examControls.map((c) => (c.examId === item.examId ? { ...c, status: nextStatus } : c))
       );
+      onCatalogVersionBumped(nextVersion);
       showToast(`Exam marked ${nextStatus}`, 'success', item.title);
     } catch (err) {
       showToast('Status update failed', 'error', err instanceof Error ? err.message : undefined);
@@ -294,11 +404,12 @@ export function CoursesExamsView({
   };
 
   const handleConfirmDeleteControl = async () => {
-    if (!deletingControl) return;
+    if (!deletingControl || !user?.uid) return;
     setBusyId(deletingControl.examId);
     try {
-      await deleteExamControl(deletingControl.examId);
+      const nextVersion = await deleteExamControl(deletingControl.examId, user.uid);
       onExamControlsChange(examControls.filter((c) => c.examId !== deletingControl.examId));
+      onCatalogVersionBumped(nextVersion);
       showToast('Exam control deleted', 'success', deletingControl.title);
       setDeletingControl(null);
     } catch (err) {
@@ -322,7 +433,7 @@ export function CoursesExamsView({
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Exam Status & Routine ({examControls.length})
+            Exam Status &amp; Routine ({examControls.length})
           </button>
           <button
             type="button"
@@ -406,87 +517,203 @@ export function CoursesExamsView({
             <div className="space-y-3">
               {filteredControls.map((item) => {
                 const isBusy = busyId === item.examId;
+                const isEditingInline = inlineEditId === item.examId;
+
                 return (
                   <div
                     key={item.examId}
-                    className="flex flex-col justify-between gap-4 rounded-xl border border-slate-200 bg-white p-4 lg:flex-row lg:items-center"
+                    className="rounded-xl border border-slate-200 bg-white p-4 space-y-3"
                   >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-xs font-semibold text-slate-500 tabular-nums">
-                          #{item.serialNumber}
-                        </span>
-                        <h3 className="truncate text-sm font-semibold text-slate-900">
-                          {item.title}
-                        </h3>
-                        <StatusBadge tone={examStatusToTone(item.status)} label={item.status} />
+                    <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-xs font-semibold text-slate-500 tabular-nums">
+                            #{item.serialNumber}
+                          </span>
+                          <h3 className="truncate text-sm font-semibold text-slate-900">
+                            {item.title}
+                          </h3>
+                          <StatusBadge tone={examStatusToTone(item.status)} label={item.status} />
+                        </div>
+
+                        <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
+                          <span className="font-mono text-[11px] text-slate-600">
+                            ID: {item.examId}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>Course: {item.courseId || '—'}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                            <Calendar className="h-3 w-3" />
+                            {item.examDate || 'No date'}{' '}
+                            {item.startTime && item.endTime
+                              ? `(${item.startTime}–${item.endTime})`
+                              : ''}
+                          </span>
+                        </div>
+
+                        {!isEditingInline && item.syllabus && (
+                          <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-slate-600">
+                            {item.syllabus}
+                          </p>
+                        )}
                       </div>
 
-                      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
-                        <span className="font-mono text-[11px] text-slate-600">
-                          ID: {item.examId}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>Course: {item.courseId || '—'}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="inline-flex items-center gap-1 font-mono tabular-nums">
-                          <Calendar className="h-3 w-3" />
-                          {item.examDate || 'No date'}{' '}
-                          {item.startTime && item.endTime
-                            ? `(${item.startTime}–${item.endTime})`
-                            : ''}
-                        </span>
-                      </div>
+                      <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3 lg:border-t-0 lg:pt-0">
+                        <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+                          {(['Running', 'Upcoming', 'Archive'] as const).map((statusOption) => {
+                            const selected = item.status === statusOption;
+                            return (
+                              <button
+                                key={statusOption}
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleQuickStatus(item, statusOption)}
+                                className={`min-h-[30px] rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                                  selected
+                                    ? 'bg-white text-slate-900 shadow-sm'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                              >
+                                {statusOption}
+                              </button>
+                            );
+                          })}
+                        </div>
 
-                      {item.syllabus && (
-                        <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-slate-600">
-                          {item.syllabus}
-                        </p>
-                      )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            isEditingInline ? setInlineEditId(null) : openInlineRoutine(item)
+                          }
+                          className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
+                            isEditingInline
+                              ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <Calendar className="h-3.5 w-3.5" />
+                          {isEditingInline ? 'Close Routine' : 'Inline Routine'}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => openEditControl(item)}
+                          className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                          title="Edit full exam control"
+                          aria-label={`Edit ${item.title}`}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => setDeletingControl(item)}
+                          className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600"
+                          aria-label={`Delete ${item.title}`}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3 lg:border-t-0 lg:pt-0">
-                      {/* One-click status switcher */}
-                      <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
-                        {(['Running', 'Upcoming', 'Archive'] as const).map((statusOption) => {
-                          const selected = item.status === statusOption;
-                          return (
-                            <button
-                              key={statusOption}
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => handleQuickStatus(item, statusOption)}
-                              className={`min-h-[30px] rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
-                                selected
-                                  ? 'bg-white text-slate-900 shadow-sm'
-                                  : 'text-slate-600 hover:text-slate-900'
-                              }`}
-                            >
-                              {statusOption}
-                            </button>
-                          );
-                        })}
+                    {/* Inline Routine Editor */}
+                    {isEditingInline && (
+                      <div className="border-t border-slate-100 bg-slate-50/70 p-3.5 rounded-lg space-y-3">
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600">
+                              Serial #
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              value={inlineDraft.serialNumber}
+                              onChange={(e) =>
+                                setInlineDraft((d) => ({
+                                  ...d,
+                                  serialNumber: Number(e.target.value),
+                                }))
+                              }
+                              className="mt-1 min-h-[36px] w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs text-slate-900"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600">
+                              Exam Date
+                            </label>
+                            <input
+                              type="date"
+                              value={inlineDraft.examDate}
+                              onChange={(e) =>
+                                setInlineDraft((d) => ({ ...d, examDate: e.target.value }))
+                              }
+                              className="mt-1 min-h-[36px] w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs text-slate-900"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600">
+                              Start Time
+                            </label>
+                            <input
+                              type="time"
+                              value={inlineDraft.startTime}
+                              onChange={(e) =>
+                                setInlineDraft((d) => ({ ...d, startTime: e.target.value }))
+                              }
+                              className="mt-1 min-h-[36px] w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs text-slate-900"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600">
+                              End Time
+                            </label>
+                            <input
+                              type="time"
+                              value={inlineDraft.endTime}
+                              onChange={(e) =>
+                                setInlineDraft((d) => ({ ...d, endTime: e.target.value }))
+                              }
+                              className="mt-1 min-h-[36px] w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs text-slate-900"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600">
+                            Syllabus
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={inlineDraft.syllabus}
+                            onChange={(e) =>
+                              setInlineDraft((d) => ({ ...d, syllabus: e.target.value }))
+                            }
+                            className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900"
+                          />
+                        </div>
+
+                        <div className="flex justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setInlineEditId(null)}
+                            className="min-h-[34px] rounded-lg border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleSaveInlineRoutine(item)}
+                            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                            Save Routine
+                          </button>
+                        </div>
                       </div>
-
-                      <button
-                        type="button"
-                        onClick={() => openEditControl(item)}
-                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                        Routine
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => setDeletingControl(item)}
-                        className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600"
-                        aria-label={`Delete ${item.title}`}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
+                    )}
                   </div>
                 );
               })}
@@ -550,12 +777,16 @@ export function CoursesExamsView({
                         </span>
                         <span aria-hidden="true">·</span>
                         <span className="font-mono tabular-nums">Order #{course.sortOrder}</span>
-                        {course.defaultEnrolled && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="font-medium text-indigo-600">Default Enrolled</span>
-                          </>
-                        )}
+                        <span aria-hidden="true">·</span>
+                        <span
+                          className={
+                            course.defaultEnrolled
+                              ? 'font-medium text-indigo-600'
+                              : 'text-slate-500'
+                          }
+                        >
+                          {course.defaultEnrolled ? 'Auto-Enrolled' : 'Manual Enroll'}
+                        </span>
                       </div>
                     </div>
 
@@ -576,7 +807,21 @@ export function CoursesExamsView({
                         )}
                       </div>
 
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleToggleDefaultEnrolled(course)}
+                          className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
+                            course.defaultEnrolled
+                              ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
+                              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                          }`}
+                          title="Toggle automatic enrollment for Android users"
+                        >
+                          <UserCheck className="h-3.5 w-3.5" />
+                          {course.defaultEnrolled ? 'Auto-Enroll' : 'Manual'}
+                        </button>
                         <button
                           type="button"
                           disabled={isBusy}
@@ -704,7 +949,7 @@ export function CoursesExamsView({
 
               <div>
                 <label className="block text-xs font-medium text-slate-700">
-                  Google Sheet or Drive Source URL
+                  Google Sheet or Drive Excel Source URL
                 </label>
                 <input
                   type="url"
@@ -746,7 +991,7 @@ export function CoursesExamsView({
                     }
                     className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                   />
-                  Default Enrolled
+                  Default Enrolled (auto-enroll users)
                 </label>
               </div>
             </div>

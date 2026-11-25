@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   FolderKanban,
+  Layers,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -26,15 +27,17 @@ export interface NavItem {
 
 export const NAV_ITEMS: NavItem[] = [
   { id: 'overview', label: 'Overview', shortLabel: 'Overview', icon: LayoutDashboard },
-  { id: 'users', label: 'Users', shortLabel: 'Users', icon: Users },
+  { id: 'sources', label: 'Drive Sources', shortLabel: 'Sources', icon: FolderKanban },
+  { id: 'catalog', label: 'Content Catalog', shortLabel: 'Catalog', icon: Layers },
   { id: 'courses', label: 'Courses & Exams', shortLabel: 'Exams', icon: CalendarClock },
+  { id: 'users', label: 'Users', shortLabel: 'Users', icon: Users },
   { id: 'leaderboards', label: 'Leaderboards', shortLabel: 'Ranks', icon: Trophy },
-  { id: 'sources', label: 'Content Sources', shortLabel: 'Sources', icon: FolderKanban },
   { id: 'settings', label: 'Global Config', shortLabel: 'Config', icon: Settings },
 ];
 
 interface AdminLayoutProps {
   activeSection: AdminSection;
+  catalogVersion: number;
   onSelectSection: (section: AdminSection) => void;
   onRefreshAll: () => void;
   isRefreshing: boolean;
@@ -43,6 +46,7 @@ interface AdminLayoutProps {
 
 export function AdminLayout({
   activeSection,
+  catalogVersion,
   onSelectSection,
   onRefreshAll,
   isRefreshing,
@@ -235,7 +239,10 @@ export function AdminLayout({
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-3">
+            <span className="hidden font-mono text-xs text-slate-500 sm:inline tabular-nums">
+              Catalog v{catalogVersion}
+            </span>
             <button
               type="button"
               onClick={onRefreshAll}
@@ -281,12 +288,14 @@ export function AdminLayout({
           type="button"
           onClick={() => setMobileDrawerOpen(true)}
           className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
-            activeSection === 'sources' || activeSection === 'settings'
+            activeSection === 'users' ||
+            activeSection === 'leaderboards' ||
+            activeSection === 'settings'
               ? 'text-indigo-600'
               : 'text-slate-500'
           }`}
         >
-          <Settings className="h-4 w-4" />
+          <Menu className="h-4 w-4" />
           <span>More</span>
         </button>
       </nav>

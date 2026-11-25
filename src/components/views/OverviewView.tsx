@@ -1,19 +1,21 @@
 import { useEffect, useState } from 'react';
 import {
   ArrowRight,
+  CalendarCheck2,
   ExternalLink,
+  FolderOpen,
+  Layers,
   Megaphone,
   ShieldCheck,
   Users,
   UserX,
-  FolderOpen,
-  CalendarCheck2,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { saveMaintenanceNoticeOnly } from '../../services/memorizerService';
 import type {
   AdminSection,
+  ContentCatalogItem,
   ContentSourcesConfig,
   ExamControlItem,
   ExamCourseCatalogItem,
@@ -26,6 +28,7 @@ import { StatusBadge, examStatusToTone } from '../StatusBadge';
 interface OverviewViewProps {
   loading: boolean;
   users: UserProfile[];
+  contentCatalog: ContentCatalogItem[];
   courses: ExamCourseCatalogItem[];
   examControls: ExamControlItem[];
   sources: ContentSourcesConfig;
@@ -37,6 +40,7 @@ interface OverviewViewProps {
 export function OverviewView({
   loading,
   users,
+  contentCatalog,
   courses,
   examControls,
   sources,
@@ -59,14 +63,19 @@ export function OverviewView({
 
   const sourceEntries = [
     { key: 'coursesDriveUrl', label: 'Courses Folder', url: sources.coursesDriveUrl },
-    { key: 'questionBankDriveUrl', label: 'Question Bank Folder', url: sources.questionBankDriveUrl },
+    {
+      key: 'questionBankDriveUrl',
+      label: 'Question Bank Folder',
+      url: sources.questionBankDriveUrl,
+    },
     { key: 'booksDriveUrl', label: 'Books Folder', url: sources.booksDriveUrl },
-    { key: 'articlesDriveUrl', label: 'Articles Folder', url: sources.articlesDriveUrl },
-    { key: 'examsSourceUrl', label: 'Exams Source', url: sources.examsSourceUrl },
     { key: 'apkUploadDriveUrl', label: 'APK Upload Drive', url: sources.apkUploadDriveUrl },
+    { key: 'articlesSourceUrl', label: 'Articles Source', url: sources.articlesSourceUrl },
+    { key: 'examsSourceUrl', label: 'Exams Source', url: sources.examsSourceUrl },
   ];
   const configuredSourcesCount = sourceEntries.filter((s) => s.url.trim().length > 0).length;
 
+  const publishedCatalogCount = contentCatalog.filter((c) => c.isPublished).length;
   const publishedCoursesCount = courses.filter((c) => c.isPublished).length;
   const runningExamsCount = examControls.filter((e) => e.status === 'Running').length;
 
@@ -100,37 +109,37 @@ export function OverviewView({
     {
       label: 'Total Users',
       value: totalUsers,
-      subtext: `${users.filter((u) => Date.now() - u.lastActiveAt < 86400000).length} active in 24h`,
+      subtext: `${activeAdmins} admins · ${suspendedUsers} suspended`,
       icon: Users,
       onClick: () => onNavigate('users'),
     },
     {
-      label: 'Active Admins',
-      value: activeAdmins,
-      subtext: 'Role or admin flag enabled',
-      icon: ShieldCheck,
-      onClick: () => onNavigate('users'),
+      label: 'Content Catalog',
+      value: `${publishedCatalogCount} / ${contentCatalog.length}`,
+      subtext: 'Published items across 4 tabs',
+      icon: Layers,
+      onClick: () => onNavigate('catalog'),
     },
     {
-      label: 'Suspended Users',
-      value: suspendedUsers,
-      subtext: 'Blocked from app sync',
-      icon: UserX,
-      onClick: () => onNavigate('users'),
-    },
-    {
-      label: 'Configured Sources',
-      value: configuredSourcesCount,
-      subtext: `of ${sourceEntries.length} remote Drive/Sheet links`,
+      label: 'Drive & Sheet Sources',
+      value: `${configuredSourcesCount} / ${sourceEntries.length}`,
+      subtext: `Catalog v${sources.catalogVersion} · ${sources.extraSources.length} extra`,
       icon: FolderOpen,
       onClick: () => onNavigate('sources'),
     },
     {
-      label: 'Published Courses & Running',
+      label: 'Exam Courses & Running',
       value: `${publishedCoursesCount} / ${runningExamsCount}`,
-      subtext: `${courses.length} total courses · ${examControls.length} controls`,
+      subtext: `${courses.length} courses · ${examControls.length} controls`,
       icon: CalendarCheck2,
       onClick: () => onNavigate('courses'),
+    },
+    {
+      label: 'Suspended Accounts',
+      value: suspendedUsers,
+      subtext: `${users.filter((u) => Date.now() - u.lastActiveAt < 86400000).length} active in 24h`,
+      icon: suspendedUsers > 0 ? UserX : ShieldCheck,
+      onClick: () => onNavigate('users'),
     },
   ];
 
@@ -175,15 +184,15 @@ export function OverviewView({
 
       {/* Quick Actions: Drive Sources + Maintenance Notice */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Drive & Sheet Quick Links */}
         <section className="rounded-xl border border-slate-200 bg-white p-5 lg:col-span-7">
           <div className="flex items-center justify-between gap-4 border-b border-slate-100 pb-4">
             <div>
               <h2 className="font-display text-base font-semibold text-slate-900">
-                Remote Drive & Sheet Folders
+                Remote Drive &amp; Sheet Folders
               </h2>
               <p className="mt-0.5 text-xs text-slate-500">
-                Jump directly to content folders referenced by the Android app
+                Jump directly to content folders controlled from{' '}
+                <span className="font-mono">appConfig/sources</span>
               </p>
             </div>
             <button
@@ -191,7 +200,7 @@ export function OverviewView({
               onClick={() => onNavigate('sources')}
               className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-600 hover:text-indigo-700 whitespace-nowrap"
             >
-              Manage URLs
+              Manage Sources
               <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>
@@ -235,7 +244,6 @@ export function OverviewView({
           </div>
         </section>
 
-        {/* Maintenance Notice Quick Control */}
         <section className="rounded-xl border border-slate-200 bg-white p-5 lg:col-span-5">
           <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-4">
             <div className="flex items-center gap-2.5">
@@ -299,7 +307,7 @@ export function OverviewView({
         <section className="rounded-xl border border-slate-200 bg-white p-5">
           <div className="flex items-center justify-between border-b border-slate-100 pb-3.5">
             <h2 className="font-display text-base font-semibold text-slate-900">
-              Live & Upcoming Exams
+              Live &amp; Upcoming Exams
             </h2>
             <button
               type="button"

@@ -41,6 +41,21 @@ export interface ExamAttempt {
   attemptedAt?: FirestoreDateValue;
 }
 
+export type ContentCatalogType = 'course' | 'qb' | 'book' | 'article';
+
+export interface ContentCatalogItem {
+  id: string;
+  type: ContentCatalogType;
+  title: string;
+  subtitle: string;
+  category: string;
+  sourceUrl: string;
+  isPublished: boolean;
+  sortOrder: number;
+  updatedBy?: string;
+  updatedAt?: FirestoreDateValue;
+}
+
 export interface ExamCourseCatalogItem {
   courseId: string;
   title: string;
@@ -98,13 +113,26 @@ export interface CourseLeaderboardEntry {
   updatedAt?: FirestoreDateValue;
 }
 
+export type ExtraSourceCategory = 'course' | 'qb' | 'book' | 'article' | 'exam';
+
+export interface ExtraSourceItem {
+  id: string;
+  category: ExtraSourceCategory;
+  label: string;
+  url: string;
+  isActive: boolean;
+}
+
 export interface ContentSourcesConfig {
   coursesDriveUrl: string;
   questionBankDriveUrl: string;
   booksDriveUrl: string;
-  articlesDriveUrl: string;
-  examsSourceUrl: string;
   apkUploadDriveUrl: string;
+  articlesSourceUrl: string;
+  examsSourceUrl: string;
+  extraSources: ExtraSourceItem[];
+  catalogVersion: number;
+  existsInFirestore?: boolean;
   updatedBy?: string;
   updatedAt?: FirestoreDateValue;
 }
@@ -113,9 +141,12 @@ export const DEFAULT_CONTENT_SOURCES: ContentSourcesConfig = {
   coursesDriveUrl: 'https://drive.google.com/drive/folders/1FTKJCe98AEK3VzIyNK8t1siQEXdTUcJ9',
   questionBankDriveUrl: 'https://drive.google.com/drive/folders/1DMmfgwslw7oEdZDm-moxDJRXQ3QGdd75',
   booksDriveUrl: 'https://drive.google.com/drive/folders/1mUInz6xBqp6B4w7--k7nrbleiZaG8fW3',
-  articlesDriveUrl: '',
-  examsSourceUrl: '',
   apkUploadDriveUrl: 'https://drive.google.com/drive/folders/1XqaL7V1Mtnq3XD77nGXuiXRYb9BXza6P',
+  articlesSourceUrl: '',
+  examsSourceUrl: '',
+  extraSources: [],
+  catalogVersion: 1,
+  existsInFirestore: false,
 };
 
 export interface GlobalAppConfig {
@@ -123,6 +154,7 @@ export interface GlobalAppConfig {
   defaultFlipAnimation: boolean;
   defaultHaptic: boolean;
   maintenanceNotice: string;
+  forceCatalogRefreshAt?: FirestoreDateValue;
   updatedBy?: string;
   updatedAt?: FirestoreDateValue;
 }
@@ -132,12 +164,14 @@ export const DEFAULT_GLOBAL_CONFIG: GlobalAppConfig = {
   defaultFlipAnimation: true,
   defaultHaptic: true,
   maintenanceNotice: '',
+  forceCatalogRefreshAt: null,
 };
 
 export type AdminSection =
   | 'overview'
-  | 'users'
-  | 'courses'
-  | 'leaderboards'
   | 'sources'
+  | 'catalog'
+  | 'courses'
+  | 'users'
+  | 'leaderboards'
   | 'settings';

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { AdminLayout } from './components/AdminLayout';
 import { AuthGate } from './components/AuthGate';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { ContentCatalogView } from './components/views/ContentCatalogView';
 import { CoursesExamsView } from './components/views/CoursesExamsView';
 import { LeaderboardsView } from './components/views/LeaderboardsView';
 import { OverviewView } from './components/views/OverviewView';
@@ -12,6 +13,7 @@ import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ToastProvider, useToast } from './contexts/ToastContext';
 import {
   fetchAllUsers,
+  fetchContentCatalog,
   fetchContentSources,
   fetchExamControls,
   fetchExamCourseCatalog,
@@ -21,6 +23,7 @@ import {
   DEFAULT_CONTENT_SOURCES,
   DEFAULT_GLOBAL_CONFIG,
   type AdminSection,
+  type ContentCatalogItem,
   type ContentSourcesConfig,
   type ExamControlItem,
   type ExamCourseCatalogItem,
@@ -37,10 +40,20 @@ function DashboardShell() {
   const [refreshing, setRefreshing] = useState(false);
 
   const [users, setUsers] = useState<UserProfile[]>([]);
+  const [contentCatalog, setContentCatalog] = useState<ContentCatalogItem[]>([]);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
   const [courses, setCourses] = useState<ExamCourseCatalogItem[]>([]);
   const [examControls, setExamControls] = useState<ExamControlItem[]>([]);
   const [sources, setSources] = useState<ContentSourcesConfig>(DEFAULT_CONTENT_SOURCES);
   const [globalConfig, setGlobalConfig] = useState<GlobalAppConfig>(DEFAULT_GLOBAL_CONFIG);
+
+  const handleCatalogVersionBumped = useCallback((nextVersion: number | null) => {
+    setSources((prev) => ({
+      ...prev,
+      existsInFirestore: true,
+      catalogVersion: nextVersion ?? prev.catalogVersion + 1,
+    }));
+  }, []);
 
   const loadAllData = useCallback(
     async (manual = false) => {
@@ -53,6 +66,7 @@ function DashboardShell() {
 
       const results = await Promise.allSettled([
         fetchAllUsers(),
+        fetchContentCatalog(),
         fetchExamCourseCatalog(),
         fetchExamControls(),
         fetchContentSources(),
@@ -64,17 +78,26 @@ function DashboardShell() {
       if (results[0].status === 'fulfilled') setUsers(results[0].value);
       else errors.push(results[0].reason?.message || 'Users');
 
-      if (results[1].status === 'fulfilled') setCourses(results[1].value);
-      else errors.push(results[1].reason?.message || 'Exam Course Catalog');
+      if (results[1].status === 'fulfilled') {
+        setContentCatalog(results[1].value);
+        setCatalogError(null);
+      } else {
+        const msg = results[1].reason?.message || 'Content Catalog';
+        setCatalogError(msg);
+        errors.push(msg);
+      }
 
-      if (results[2].status === 'fulfilled') setExamControls(results[2].value);
-      else errors.push(results[2].reason?.message || 'Exam Controls');
+      if (results[2].status === 'fulfilled') setCourses(results[2].value);
+      else errors.push(results[2].reason?.message || 'Exam Course Catalog');
 
-      if (results[3].status === 'fulfilled') setSources(results[3].value);
-      else errors.push(results[3].reason?.message || 'Content Sources');
+      if (results[3].status === 'fulfilled') setExamControls(results[3].value);
+      else errors.push(results[3].reason?.message || 'Exam Controls');
 
-      if (results[4].status === 'fulfilled') setGlobalConfig(results[4].value);
-      else errors.push(results[4].reason?.message || 'Global Config');
+      if (results[4].status === 'fulfilled') setSources(results[4].value);
+      else errors.push(results[4].reason?.message || 'Content Sources');
+
+      if (results[5].status === 'fulfilled') setGlobalConfig(results[5].value);
+      else errors.push(results[5].reason?.message || 'Global Config');
 
       if (errors.length > 0) {
         showToast('Some Firestore collections failed to load', 'error', errors[0]);
@@ -97,6 +120,7 @@ function DashboardShell() {
   return (
     <AdminLayout
       activeSection={activeSection}
+      catalogVersion={sources.catalogVersion}
       onSelectSection={setActiveSection}
       onRefreshAll={() => loadAllData(true)}
       isRefreshing={refreshing}
@@ -105,6 +129,7 @@ function DashboardShell() {
         <OverviewView
           loading={loading}
           users={users}
+          contentCatalog={contentCatalog}
           courses={courses}
           examControls={examControls}
           sources={sources}
@@ -112,24 +137,6 @@ function DashboardShell() {
           onNavigate={setActiveSection}
           onGlobalConfigUpdated={setGlobalConfig}
         />
-      )}
-
-      {activeSection === 'users' && (
-        <UsersView loading={loading} users={users} onUsersChange={setUsers} />
-      )}
-
-      {activeSection === 'courses' && (
-        <CoursesExamsView
-          loading={loading}
-          courses={courses}
-          examControls={examControls}
-          onCoursesChange={setCourses}
-          onExamControlsChange={setExamControls}
-        />
-      )}
-
-      {activeSection === 'leaderboards' && (
-        <LeaderboardsView courses={courses} examControls={examControls} />
       )}
 
       {activeSection === 'sources' && (
@@ -140,11 +147,42 @@ function DashboardShell() {
         />
       )}
 
+      {activeSection === 'catalog' && (
+        <ContentCatalogView
+          loading={loading}
+          items={contentCatalog}
+          catalogError={catalogError}
+          onItemsChange={setContentCatalog}
+          onCatalogVersionBumped={handleCatalogVersionBumped}
+          onRetryLoad={() => loadAllData(true)}
+        />
+      )}
+
+      {activeSection === 'courses' && (
+        <CoursesExamsView
+          loading={loading}
+          courses={courses}
+          examControls={examControls}
+          onCoursesChange={setCourses}
+          onExamControlsChange={setExamControls}
+          onCatalogVersionBumped={handleCatalogVersionBumped}
+        />
+      )}
+
+      {activeSection === 'users' && (
+        <UsersView loading={loading} users={users} onUsersChange={setUsers} />
+      )}
+
+      {activeSection === 'leaderboards' && (
+        <LeaderboardsView courses={courses} examControls={examControls} />
+      )}
+
       {activeSection === 'settings' && (
         <SettingsView
           loading={loading}
           globalConfig={globalConfig}
           onGlobalConfigChange={setGlobalConfig}
+          onCatalogVersionBumped={handleCatalogVersionBumped}
         />
       )}
     </AdminLayout>

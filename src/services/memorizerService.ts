@@ -4,6 +4,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  increment,
   orderBy,
   query,
   serverTimestamp,
@@ -14,6 +15,8 @@ import { auth, db } from '../lib/firebase';
 import {
   DEFAULT_CONTENT_SOURCES,
   DEFAULT_GLOBAL_CONFIG,
+  type ContentCatalogItem,
+  type ContentCatalogType,
   type ContentSourcesConfig,
   type CourseLeaderboardEntry,
   type ExamAttempt,
@@ -22,6 +25,8 @@ import {
   type ExamEnrollment,
   type ExamLeaderboardEntry,
   type ExamStatus,
+  type ExtraSourceCategory,
+  type ExtraSourceItem,
   type GlobalAppConfig,
   type UserProfile,
 } from '../types/memorizer';
@@ -41,6 +46,28 @@ function requireDb() {
 
 function getCurrentUser() {
   return auth?.currentUser ?? null;
+}
+
+export async function bumpCatalogVersion(adminUid?: string): Promise<number | null> {
+  const firestore = requireDb();
+  const path = 'appConfig/sources';
+  const uid = adminUid || getCurrentUser()?.uid || '';
+  try {
+    await setDoc(
+      doc(firestore, 'appConfig', 'sources'),
+      {
+        catalogVersion: increment(1),
+        updatedBy: uid,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    const snap = await getDoc(doc(firestore, 'appConfig', 'sources'));
+    const ver = snap.data()?.catalogVersion;
+    return typeof ver === 'number' ? ver : null;
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.UPDATE, path, getCurrentUser());
+  }
 }
 
 export async function fetchAllUsers(): Promise<UserProfile[]> {
@@ -184,6 +211,114 @@ export async function fetchUserActivity(uid: string): Promise<{
   return { enrollments, attempts };
 }
 
+/* ============================================================
+ * Unified Content Catalog (contentCatalog/{itemId})
+ * ============================================================ */
+export async function fetchContentCatalog(): Promise<ContentCatalogItem[]> {
+  const firestore = requireDb();
+  const path = 'contentCatalog';
+  try {
+    const snap = await getDocs(collection(firestore, path));
+    const items = snap.docs.map((d) => {
+      const data = d.data();
+      const rawType = String(data.type ?? 'course');
+      const type: ContentCatalogType =
+        rawType === 'course' || rawType === 'qb' || rawType === 'book' || rawType === 'article'
+          ? rawType
+          : 'course';
+      return {
+        id: String(data.id ?? d.id),
+        type,
+        title: String(data.title ?? ''),
+        subtitle: String(data.subtitle ?? ''),
+        category: String(data.category ?? ''),
+        sourceUrl: String(data.sourceUrl ?? ''),
+        isPublished: Boolean(data.isPublished),
+        sortOrder: typeof data.sortOrder === 'number' ? data.sortOrder : 0,
+        updatedBy: data.updatedBy ? String(data.updatedBy) : undefined,
+        updatedAt: data.updatedAt ?? null,
+      };
+    });
+    return items.sort((a, b) => a.sortOrder - b.sortOrder || a.title.localeCompare(b.title));
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.LIST, path, getCurrentUser());
+  }
+}
+
+export async function saveContentCatalogItem(
+  input: Omit<ContentCatalogItem, 'updatedAt' | 'updatedBy'>,
+  adminActor: string,
+  adminUid: string
+): Promise<{ id: string; nextVersion: number | null }> {
+  const firestore = requireDb();
+  const docId = sanitizeDocId(input.id);
+  if (!docId) {
+    throw new Error('Item ID is required.');
+  }
+  const path = `contentCatalog/${docId}`;
+  try {
+    await setDoc(
+      doc(firestore, 'contentCatalog', docId),
+      {
+        id: docId,
+        type: input.type,
+        title: input.title.trim(),
+        subtitle: input.subtitle.trim(),
+        category: input.category.trim(),
+        sourceUrl: input.sourceUrl.trim(),
+        isPublished: Boolean(input.isPublished),
+        sortOrder: Number.isFinite(input.sortOrder) ? input.sortOrder : 0,
+        updatedBy: adminActor,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    const nextVersion = await bumpCatalogVersion(adminUid);
+    return { id: docId, nextVersion };
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.WRITE, path, getCurrentUser());
+  }
+}
+
+export async function toggleContentCatalogPublished(
+  itemId: string,
+  isPublished: boolean,
+  adminActor: string,
+  adminUid: string
+): Promise<number | null> {
+  const firestore = requireDb();
+  const docId = sanitizeDocId(itemId);
+  const path = `contentCatalog/${docId}`;
+  try {
+    await updateDoc(doc(firestore, 'contentCatalog', docId), {
+      isPublished,
+      updatedBy: adminActor,
+      updatedAt: serverTimestamp(),
+    });
+    return await bumpCatalogVersion(adminUid);
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.UPDATE, path, getCurrentUser());
+  }
+}
+
+export async function deleteContentCatalogItem(
+  itemId: string,
+  adminUid: string
+): Promise<number | null> {
+  const firestore = requireDb();
+  const docId = sanitizeDocId(itemId);
+  const path = `contentCatalog/${docId}`;
+  try {
+    await deleteDoc(doc(firestore, 'contentCatalog', docId));
+    return await bumpCatalogVersion(adminUid);
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.DELETE, path, getCurrentUser());
+  }
+}
+
+/* ============================================================
+ * Exam Course Catalog (examCourseCatalog/{courseId})
+ * ============================================================ */
 export async function fetchExamCourseCatalog(): Promise<ExamCourseCatalogItem[]> {
   const firestore = requireDb();
   const path = 'examCourseCatalog';
@@ -212,8 +347,9 @@ export async function fetchExamCourseCatalog(): Promise<ExamCourseCatalogItem[]>
 
 export async function saveExamCourse(
   input: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'>,
-  adminEmail: string
-): Promise<string> {
+  adminEmail: string,
+  adminUid: string
+): Promise<{ courseId: string; nextVersion: number | null }> {
   const firestore = requireDb();
   const docId = sanitizeDocId(input.courseId);
   if (!docId) {
@@ -237,7 +373,8 @@ export async function saveExamCourse(
       },
       { merge: true }
     );
-    return docId;
+    const nextVersion = await bumpCatalogVersion(adminUid);
+    return { courseId: docId, nextVersion };
   } catch (error) {
     throw formatFirestoreError(error, OperationType.WRITE, path, getCurrentUser());
   }
@@ -246,8 +383,9 @@ export async function saveExamCourse(
 export async function toggleCoursePublished(
   courseId: string,
   isPublished: boolean,
-  adminEmail: string
-): Promise<void> {
+  adminEmail: string,
+  adminUid: string
+): Promise<number | null> {
   const firestore = requireDb();
   const docId = sanitizeDocId(courseId);
   const path = `examCourseCatalog/${docId}`;
@@ -257,22 +395,48 @@ export async function toggleCoursePublished(
       updatedBy: adminEmail,
       updatedAt: serverTimestamp(),
     });
+    return await bumpCatalogVersion(adminUid);
   } catch (error) {
     throw formatFirestoreError(error, OperationType.UPDATE, path, getCurrentUser());
   }
 }
 
-export async function deleteExamCourse(courseId: string): Promise<void> {
+export async function toggleCourseDefaultEnrolled(
+  courseId: string,
+  defaultEnrolled: boolean,
+  adminEmail: string,
+  adminUid: string
+): Promise<number | null> {
+  const firestore = requireDb();
+  const docId = sanitizeDocId(courseId);
+  const path = `examCourseCatalog/${docId}`;
+  try {
+    await updateDoc(doc(firestore, 'examCourseCatalog', docId), {
+      defaultEnrolled,
+      updatedBy: adminEmail,
+      updatedAt: serverTimestamp(),
+    });
+    return await bumpCatalogVersion(adminUid);
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.UPDATE, path, getCurrentUser());
+  }
+}
+
+export async function deleteExamCourse(courseId: string, adminUid: string): Promise<number | null> {
   const firestore = requireDb();
   const docId = sanitizeDocId(courseId);
   const path = `examCourseCatalog/${docId}`;
   try {
     await deleteDoc(doc(firestore, 'examCourseCatalog', docId));
+    return await bumpCatalogVersion(adminUid);
   } catch (error) {
     throw formatFirestoreError(error, OperationType.DELETE, path, getCurrentUser());
   }
 }
 
+/* ============================================================
+ * Exam Controls & Routine (examControls/{examId})
+ * ============================================================ */
 export async function fetchExamControls(): Promise<ExamControlItem[]> {
   const firestore = requireDb();
   const path = 'examControls';
@@ -309,8 +473,9 @@ export async function fetchExamControls(): Promise<ExamControlItem[]> {
 
 export async function saveExamControl(
   input: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'>,
-  adminEmail: string
-): Promise<string> {
+  adminEmail: string,
+  adminUid: string
+): Promise<{ examId: string; nextVersion: number | null }> {
   const firestore = requireDb();
   const docId = sanitizeDocId(input.examId);
   const sanitizedCourseId = sanitizeDocId(input.courseId);
@@ -336,7 +501,8 @@ export async function saveExamControl(
       },
       { merge: true }
     );
-    return docId;
+    const nextVersion = await bumpCatalogVersion(adminUid);
+    return { examId: docId, nextVersion };
   } catch (error) {
     throw formatFirestoreError(error, OperationType.WRITE, path, getCurrentUser());
   }
@@ -345,8 +511,9 @@ export async function saveExamControl(
 export async function updateExamStatus(
   examId: string,
   status: ExamStatus,
-  adminEmail: string
-): Promise<void> {
+  adminEmail: string,
+  adminUid: string
+): Promise<number | null> {
   const firestore = requireDb();
   const docId = sanitizeDocId(examId);
   const path = `examControls/${docId}`;
@@ -356,22 +523,27 @@ export async function updateExamStatus(
       updatedBy: adminEmail,
       updatedAt: serverTimestamp(),
     });
+    return await bumpCatalogVersion(adminUid);
   } catch (error) {
     throw formatFirestoreError(error, OperationType.UPDATE, path, getCurrentUser());
   }
 }
 
-export async function deleteExamControl(examId: string): Promise<void> {
+export async function deleteExamControl(examId: string, adminUid: string): Promise<number | null> {
   const firestore = requireDb();
   const docId = sanitizeDocId(examId);
   const path = `examControls/${docId}`;
   try {
     await deleteDoc(doc(firestore, 'examControls', docId));
+    return await bumpCatalogVersion(adminUid);
   } catch (error) {
     throw formatFirestoreError(error, OperationType.DELETE, path, getCurrentUser());
   }
 }
 
+/* ============================================================
+ * Leaderboards Moderation
+ * ============================================================ */
 export async function fetchExamLeaderboard(examId: string): Promise<ExamLeaderboardEntry[]> {
   const firestore = requireDb();
   const docId = sanitizeDocId(examId);
@@ -466,13 +638,33 @@ export async function deleteCourseLeaderboardEntry(
   }
 }
 
+/* ============================================================
+ * Remote Drive & Content Sources (appConfig/sources)
+ * ============================================================ */
+function normalizeExtraSources(raw: unknown): ExtraSourceItem[] {
+  if (!Array.isArray(raw)) return [];
+  const validCategories = new Set<ExtraSourceCategory>(['course', 'qb', 'book', 'article', 'exam']);
+  return raw
+    .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
+    .map((entry, idx) => {
+      const rawCat = String(entry.category ?? 'course') as ExtraSourceCategory;
+      return {
+        id: String(entry.id ?? `extra_${idx + 1}`),
+        category: validCategories.has(rawCat) ? rawCat : 'course',
+        label: String(entry.label ?? ''),
+        url: String(entry.url ?? ''),
+        isActive: typeof entry.isActive === 'boolean' ? entry.isActive : true,
+      };
+    });
+}
+
 export async function fetchContentSources(): Promise<ContentSourcesConfig> {
   const firestore = requireDb();
   const path = 'appConfig/sources';
   try {
     const snap = await getDoc(doc(firestore, 'appConfig', 'sources'));
     if (!snap.exists()) {
-      return { ...DEFAULT_CONTENT_SOURCES };
+      return { ...DEFAULT_CONTENT_SOURCES, existsInFirestore: false };
     }
     const data = snap.data();
     return {
@@ -488,13 +680,20 @@ export async function fetchContentSources(): Promise<ContentSourcesConfig> {
         typeof data.booksDriveUrl === 'string'
           ? data.booksDriveUrl
           : DEFAULT_CONTENT_SOURCES.booksDriveUrl,
-      articlesDriveUrl:
-        typeof data.articlesDriveUrl === 'string' ? data.articlesDriveUrl : '',
-      examsSourceUrl: typeof data.examsSourceUrl === 'string' ? data.examsSourceUrl : '',
       apkUploadDriveUrl:
         typeof data.apkUploadDriveUrl === 'string'
           ? data.apkUploadDriveUrl
           : DEFAULT_CONTENT_SOURCES.apkUploadDriveUrl,
+      articlesSourceUrl:
+        typeof data.articlesSourceUrl === 'string'
+          ? data.articlesSourceUrl
+          : typeof data.articlesDriveUrl === 'string'
+            ? data.articlesDriveUrl
+            : '',
+      examsSourceUrl: typeof data.examsSourceUrl === 'string' ? data.examsSourceUrl : '',
+      extraSources: normalizeExtraSources(data.extraSources),
+      catalogVersion: typeof data.catalogVersion === 'number' ? data.catalogVersion : 1,
+      existsInFirestore: true,
       updatedBy: data.updatedBy ? String(data.updatedBy) : undefined,
       updatedAt: data.updatedAt ?? null,
     };
@@ -504,31 +703,76 @@ export async function fetchContentSources(): Promise<ContentSourcesConfig> {
 }
 
 export async function saveContentSources(
-  sources: Omit<ContentSourcesConfig, 'updatedAt' | 'updatedBy'>,
-  adminEmail: string
-): Promise<void> {
+  sources: Omit<ContentSourcesConfig, 'updatedAt' | 'updatedBy' | 'existsInFirestore'>,
+  adminUid: string
+): Promise<number> {
   const firestore = requireDb();
   const path = 'appConfig/sources';
   try {
+    const cleanExtras = sources.extraSources.map((item) => ({
+      id: item.id,
+      category: item.category,
+      label: item.label.trim(),
+      url: item.url.trim(),
+      isActive: Boolean(item.isActive),
+    }));
+
     await setDoc(
       doc(firestore, 'appConfig', 'sources'),
       {
         coursesDriveUrl: sources.coursesDriveUrl.trim(),
         questionBankDriveUrl: sources.questionBankDriveUrl.trim(),
         booksDriveUrl: sources.booksDriveUrl.trim(),
-        articlesDriveUrl: sources.articlesDriveUrl.trim(),
-        examsSourceUrl: sources.examsSourceUrl.trim(),
         apkUploadDriveUrl: sources.apkUploadDriveUrl.trim(),
-        updatedBy: adminEmail,
+        articlesSourceUrl: sources.articlesSourceUrl.trim(),
+        examsSourceUrl: sources.examsSourceUrl.trim(),
+        extraSources: cleanExtras,
+        catalogVersion: increment(1),
+        updatedBy: adminUid,
         updatedAt: serverTimestamp(),
       },
       { merge: true }
     );
+
+    const updatedSnap = await getDoc(doc(firestore, 'appConfig', 'sources'));
+    const nextVer = updatedSnap.data()?.catalogVersion;
+    return typeof nextVer === 'number' ? nextVer : sources.catalogVersion + 1;
   } catch (error) {
     throw formatFirestoreError(error, OperationType.WRITE, path, getCurrentUser());
   }
 }
 
+export async function initializeDefaultSources(adminUid: string): Promise<ContentSourcesConfig> {
+  const firestore = requireDb();
+  const path = 'appConfig/sources';
+  try {
+    const existingSnap = await getDoc(doc(firestore, 'appConfig', 'sources'));
+    const hasVersion = typeof existingSnap.data()?.catalogVersion === 'number';
+    await setDoc(
+      doc(firestore, 'appConfig', 'sources'),
+      {
+        coursesDriveUrl: DEFAULT_CONTENT_SOURCES.coursesDriveUrl,
+        questionBankDriveUrl: DEFAULT_CONTENT_SOURCES.questionBankDriveUrl,
+        booksDriveUrl: DEFAULT_CONTENT_SOURCES.booksDriveUrl,
+        apkUploadDriveUrl: DEFAULT_CONTENT_SOURCES.apkUploadDriveUrl,
+        articlesSourceUrl: DEFAULT_CONTENT_SOURCES.articlesSourceUrl,
+        examsSourceUrl: DEFAULT_CONTENT_SOURCES.examsSourceUrl,
+        extraSources: [],
+        catalogVersion: hasVersion ? increment(1) : 1,
+        updatedBy: adminUid,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    return await fetchContentSources();
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.WRITE, path, getCurrentUser());
+  }
+}
+
+/* ============================================================
+ * Global App Config & Maintenance (appConfig/global)
+ * ============================================================ */
 export async function fetchGlobalConfig(): Promise<GlobalAppConfig> {
   const firestore = requireDb();
   const path = 'appConfig/global';
@@ -553,6 +797,7 @@ export async function fetchGlobalConfig(): Promise<GlobalAppConfig> {
           : DEFAULT_GLOBAL_CONFIG.defaultHaptic,
       maintenanceNotice:
         typeof data.maintenanceNotice === 'string' ? data.maintenanceNotice : '',
+      forceCatalogRefreshAt: data.forceCatalogRefreshAt ?? null,
       updatedBy: data.updatedBy ? String(data.updatedBy) : undefined,
       updatedAt: data.updatedAt ?? null,
     };
@@ -562,7 +807,7 @@ export async function fetchGlobalConfig(): Promise<GlobalAppConfig> {
 }
 
 export async function saveGlobalConfig(
-  config: Omit<GlobalAppConfig, 'updatedAt' | 'updatedBy'>,
+  config: Omit<GlobalAppConfig, 'updatedAt' | 'updatedBy' | 'forceCatalogRefreshAt'>,
   adminEmail: string
 ): Promise<void> {
   const firestore = requireDb();
@@ -581,6 +826,28 @@ export async function saveGlobalConfig(
       },
       { merge: true }
     );
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.WRITE, path, getCurrentUser());
+  }
+}
+
+export async function triggerForceCatalogRefresh(
+  adminEmail: string,
+  adminUid: string
+): Promise<number | null> {
+  const firestore = requireDb();
+  const path = 'appConfig/global';
+  try {
+    await setDoc(
+      doc(firestore, 'appConfig', 'global'),
+      {
+        forceCatalogRefreshAt: serverTimestamp(),
+        updatedBy: adminEmail,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    return await bumpCatalogVersion(adminUid);
   } catch (error) {
     throw formatFirestoreError(error, OperationType.WRITE, path, getCurrentUser());
   }

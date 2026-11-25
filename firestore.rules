@@ -18,6 +18,12 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isAdmin == true);
     }
 
+    // Unified Content Catalog (Courses, Q. Bank, Books, Articles)
+    match /contentCatalog/{itemId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
     // Remote Exam Course Catalog: signed-in users can read, only admins can write
     match /examCourseCatalog/{courseId} {
       allow read: if isSignedIn();

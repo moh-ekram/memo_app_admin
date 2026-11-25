@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react';
-import { Check, Copy, Save, ShieldCheck } from 'lucide-react';
+import { Check, Copy, RefreshCw, Save, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
-import { saveGlobalConfig } from '../../services/memorizerService';
+import {
+  saveGlobalConfig,
+  triggerForceCatalogRefresh,
+} from '../../services/memorizerService';
 import type { GlobalAppConfig } from '../../types/memorizer';
 import { formatDateTime } from '../../utils/firestore';
 
@@ -10,6 +13,7 @@ interface SettingsViewProps {
   loading: boolean;
   globalConfig: GlobalAppConfig;
   onGlobalConfigChange: (next: GlobalAppConfig) => void;
+  onCatalogVersionBumped: (nextVersion: number | null) => void;
 }
 
 const FIRESTORE_RULES_SNIPPET = `rules_version = '2';
@@ -26,6 +30,12 @@ service cloud.firestore {
         || (exists(/databases/$(database)/documents/users/$(request.auth.uid))
           && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isAdmin == true)
       );
+    }
+
+    // Unified Content Catalog (Courses, Q. Bank, Books, Articles)
+    match /contentCatalog/{itemId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
     }
 
     // Remote Exam Course Catalog
@@ -52,11 +62,13 @@ export function SettingsView({
   loading,
   globalConfig,
   onGlobalConfigChange,
+  onCatalogVersionBumped,
 }: SettingsViewProps) {
   const { user } = useAuth();
   const { showToast } = useToast();
   const [form, setForm] = useState<GlobalAppConfig>(globalConfig);
   const [saving, setSaving] = useState(false);
+  const [forcingRefresh, setForcingRefresh] = useState(false);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -93,6 +105,31 @@ export function SettingsView({
     }
   };
 
+  const handleForceRefresh = async () => {
+    if (!user?.email || !user?.uid) return;
+    setForcingRefresh(true);
+    try {
+      const nextVersion = await triggerForceCatalogRefresh(user.email, user.uid);
+      onGlobalConfigChange({
+        ...globalConfig,
+        forceCatalogRefreshAt: Date.now(),
+        updatedBy: user.email,
+      });
+      onCatalogVersionBumped(nextVersion);
+      showToast(
+        'Force catalog refresh signaled',
+        'success',
+        nextVersion
+          ? `forceCatalogRefreshAt updated · Catalog v${nextVersion}`
+          : 'forceCatalogRefreshAt updated'
+      );
+    } catch (err) {
+      showToast('Refresh signal failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setForcingRefresh(false);
+    }
+  };
+
   const handleCopyRules = async () => {
     try {
       await navigator.clipboard.writeText(FIRESTORE_RULES_SNIPPET);
@@ -116,8 +153,7 @@ export function SettingsView({
               Global App Defaults (<span className="font-mono text-sm">appConfig/global</span>)
             </h2>
             <p className="mt-1 text-xs text-slate-500">
-              Controls default learner preferences and global maintenance notices across the Android
-              app.
+              Controls default learner preferences, maintenance banner, and forced catalog sync.
               {globalConfig.updatedBy && (
                 <span>
                   {' '}
@@ -128,14 +164,26 @@ export function SettingsView({
             </p>
           </div>
 
-          <button
-            type="submit"
-            disabled={saving || loading}
-            className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-indigo-700 disabled:opacity-60 whitespace-nowrap"
-          >
-            <Save className="h-4 w-4" />
-            {saving ? 'Saving...' : 'Save Global Config'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={forcingRefresh || loading}
+              onClick={handleForceRefresh}
+              className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${forcingRefresh ? 'animate-spin' : ''}`} />
+              Force Catalog Refresh
+            </button>
+
+            <button
+              type="submit"
+              disabled={saving || loading}
+              className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-indigo-700 disabled:opacity-60 whitespace-nowrap"
+            >
+              <Save className="h-4 w-4" />
+              {saving ? 'Saving...' : 'Save Global Config'}
+            </button>
+          </div>
         </div>
 
         <div className="mt-5 grid grid-cols-1 gap-6 md:grid-cols-2">
@@ -193,7 +241,7 @@ export function SettingsView({
                     Default Haptic Feedback
                   </span>
                   <span className="block text-xs text-slate-500">
-                    Enable subtle tactile vibration on card review & quiz selection
+                    Enable subtle tactile vibration on card review &amp; quiz selection
                   </span>
                 </div>
                 <input
@@ -206,6 +254,13 @@ export function SettingsView({
                 />
               </label>
             </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600">
+              <span className="font-medium text-slate-800">Last Force Catalog Refresh: </span>
+              <span className="font-mono tabular-nums">
+                {formatDateTime(globalConfig.forceCatalogRefreshAt)}
+              </span>
+            </div>
           </div>
 
           <div>
@@ -217,7 +272,7 @@ export function SettingsView({
             </label>
             <textarea
               id="maintenance-notice"
-              rows={6}
+              rows={7}
               value={form.maintenanceNotice}
               onChange={(e) =>
                 setForm((prev) => ({ ...prev, maintenanceNotice: e.target.value }))
@@ -239,9 +294,11 @@ export function SettingsView({
                 Firestore Security Rules Reference
               </h2>
               <p className="mt-0.5 text-xs text-slate-500">
-                Add these rules to your <span className="font-mono">memorizer-app-ddec5</span>{' '}
-                project so signed-in learners can read remote configs and only{' '}
-                <span className="font-mono">isAdmin()</span> can write.
+                Includes <span className="font-mono">contentCatalog</span>,{' '}
+                <span className="font-mono">examCourseCatalog</span>,{' '}
+                <span className="font-mono">examControls</span>, and{' '}
+                <span className="font-mono">appConfig</span> so signed-in learners can read and
+                only <span className="font-mono">isAdmin()</span> can write.
               </p>
             </div>
           </div>
