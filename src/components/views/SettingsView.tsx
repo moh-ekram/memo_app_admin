@@ -1,0 +1,274 @@
+import { useEffect, useState } from 'react';
+import { Check, Copy, Save, ShieldCheck } from 'lucide-react';
+import { useAuth } from '../../contexts/AuthContext';
+import { useToast } from '../../contexts/ToastContext';
+import { saveGlobalConfig } from '../../services/memorizerService';
+import type { GlobalAppConfig } from '../../types/memorizer';
+import { formatDateTime } from '../../utils/firestore';
+
+interface SettingsViewProps {
+  loading: boolean;
+  globalConfig: GlobalAppConfig;
+  onGlobalConfigChange: (next: GlobalAppConfig) => void;
+}
+
+const FIRESTORE_RULES_SNIPPET = `rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email == 'mohammad.001ekram@gmail.com'
+          && request.auth.token.email_verified == true)
+        || (exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isAdmin == true)
+      );
+    }
+
+    // Remote Exam Course Catalog
+    match /examCourseCatalog/{courseId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    // Remote Exam Status & Routine Overrides
+    match /examControls/{examId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    // Hybrid Drive / Sheet Sources & Global Config
+    match /appConfig/{docId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+  }
+}`;
+
+export function SettingsView({
+  loading,
+  globalConfig,
+  onGlobalConfigChange,
+}: SettingsViewProps) {
+  const { user } = useAuth();
+  const { showToast } = useToast();
+  const [form, setForm] = useState<GlobalAppConfig>(globalConfig);
+  const [saving, setSaving] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    setForm(globalConfig);
+  }, [globalConfig]);
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user?.email) return;
+
+    if (
+      !Number.isFinite(form.defaultDailyWordGoal) ||
+      form.defaultDailyWordGoal < 5 ||
+      form.defaultDailyWordGoal > 500
+    ) {
+      showToast('Invalid word goal', 'error', 'Default daily word goal must be 5–500.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await saveGlobalConfig(form, user.email);
+      onGlobalConfigChange({
+        ...form,
+        defaultDailyWordGoal: Math.round(form.defaultDailyWordGoal),
+        maintenanceNotice: form.maintenanceNotice.trim(),
+        updatedBy: user.email,
+      });
+      showToast('Global config saved to appConfig/global', 'success');
+    } catch (err) {
+      showToast('Save failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCopyRules = async () => {
+    try {
+      await navigator.clipboard.writeText(FIRESTORE_RULES_SNIPPET);
+      setCopied(true);
+      showToast('Security rules copied to clipboard', 'success');
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      showToast('Copy failed', 'error', 'Select and copy the snippet manually.');
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <form
+        onSubmit={handleSave}
+        className="rounded-xl border border-slate-200 bg-white p-6"
+      >
+        <div className="flex flex-col gap-3 border-b border-slate-100 pb-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="font-display text-base font-semibold text-slate-900">
+              Global App Defaults (<span className="font-mono text-sm">appConfig/global</span>)
+            </h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Controls default learner preferences and global maintenance notices across the Android
+              app.
+              {globalConfig.updatedBy && (
+                <span>
+                  {' '}
+                  · Updated by {globalConfig.updatedBy}
+                  {globalConfig.updatedAt ? ` (${formatDateTime(globalConfig.updatedAt)})` : ''}
+                </span>
+              )}
+            </p>
+          </div>
+
+          <button
+            type="submit"
+            disabled={saving || loading}
+            className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-indigo-700 disabled:opacity-60 whitespace-nowrap"
+          >
+            <Save className="h-4 w-4" />
+            {saving ? 'Saving...' : 'Save Global Config'}
+          </button>
+        </div>
+
+        <div className="mt-5 grid grid-cols-1 gap-6 md:grid-cols-2">
+          <div className="space-y-4">
+            <div>
+              <label
+                htmlFor="default-word-goal"
+                className="block text-xs font-medium text-slate-700"
+              >
+                Default Daily Word Goal (5 – 500)
+              </label>
+              <input
+                id="default-word-goal"
+                type="number"
+                min={5}
+                max={500}
+                required
+                value={form.defaultDailyWordGoal}
+                onChange={(e) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    defaultDailyWordGoal: Number(e.target.value),
+                  }))
+                }
+                className="mt-1.5 min-h-[40px] w-full max-w-xs rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/15"
+              />
+            </div>
+
+            <div className="space-y-3 pt-1">
+              <label className="flex cursor-pointer items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
+                <div>
+                  <span className="block text-sm font-medium text-slate-900">
+                    Default Card Flip Animation
+                  </span>
+                  <span className="block text-xs text-slate-500">
+                    Enable 3D flashcard flip motion for new installs
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={form.defaultFlipAnimation}
+                  onChange={(e) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      defaultFlipAnimation: e.target.checked,
+                    }))
+                  }
+                  className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                />
+              </label>
+
+              <label className="flex cursor-pointer items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
+                <div>
+                  <span className="block text-sm font-medium text-slate-900">
+                    Default Haptic Feedback
+                  </span>
+                  <span className="block text-xs text-slate-500">
+                    Enable subtle tactile vibration on card review & quiz selection
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={form.defaultHaptic}
+                  onChange={(e) =>
+                    setForm((prev) => ({ ...prev, defaultHaptic: e.target.checked }))
+                  }
+                  className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                />
+              </label>
+            </div>
+          </div>
+
+          <div>
+            <label
+              htmlFor="maintenance-notice"
+              className="block text-xs font-medium text-slate-700"
+            >
+              Maintenance Notice Announcement
+            </label>
+            <textarea
+              id="maintenance-notice"
+              rows={6}
+              value={form.maintenanceNotice}
+              onChange={(e) =>
+                setForm((prev) => ({ ...prev, maintenanceNotice: e.target.value }))
+              }
+              placeholder="Leave empty when no maintenance banner should appear in the app."
+              className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/15"
+            />
+          </div>
+        </div>
+      </form>
+
+      {/* Firestore Security Rule Snippets */}
+      <section className="rounded-xl border border-slate-200 bg-white p-6">
+        <div className="flex flex-col gap-3 border-b border-slate-100 pb-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-2.5">
+            <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-indigo-600" />
+            <div>
+              <h2 className="font-display text-base font-semibold text-slate-900">
+                Firestore Security Rules Reference
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Add these rules to your <span className="font-mono">memorizer-app-ddec5</span>{' '}
+                project so signed-in learners can read remote configs and only{' '}
+                <span className="font-mono">isAdmin()</span> can write.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleCopyRules}
+            className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+          >
+            {copied ? (
+              <>
+                <Check className="h-3.5 w-3.5 text-emerald-600" />
+                Copied
+              </>
+            ) : (
+              <>
+                <Copy className="h-3.5 w-3.5" />
+                Copy Rules
+              </>
+            )}
+          </button>
+        </div>
+
+        <pre className="mt-4 overflow-x-auto rounded-lg border border-slate-200 bg-slate-950 p-4 font-mono text-xs leading-relaxed text-slate-100">
+          <code>{FIRESTORE_RULES_SNIPPET}</code>
+        </pre>
+      </section>
+    </div>
+  );
+}

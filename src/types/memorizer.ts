@@ -1,0 +1,143 @@
+import type { Timestamp } from 'firebase/firestore';
+
+export const PRIMARY_ADMIN_EMAIL = 'mohammad.001ekram@gmail.com';
+
+export type AuthMethod = 'google' | 'email' | 'phone' | 'guest';
+export type UserRole = 'user' | 'admin';
+export type ExamStatus = 'Running' | 'Archive' | 'Upcoming';
+
+export type FirestoreDateValue = Timestamp | number | string | null | undefined;
+
+export interface UserProfile {
+  uid: string;
+  displayName: string;
+  email: string;
+  phoneNumber: string;
+  authMethod: AuthMethod;
+  role: UserRole;
+  isAdmin: boolean;
+  isSuspended: boolean;
+  dailyWordGoal: number;
+  targetExam: string;
+  bio: string;
+  lastActiveAt: number;
+  updatedAt?: FirestoreDateValue;
+}
+
+export interface ExamEnrollment {
+  id: string;
+  title: string;
+  isEnrolled: boolean;
+  updatedAt?: FirestoreDateValue;
+}
+
+export interface ExamAttempt {
+  id: string;
+  examTitle: string;
+  obtainedMarks: number;
+  totalMarks: number;
+  passed: boolean;
+  isRunningAttempt: boolean;
+  attemptedAt?: FirestoreDateValue;
+}
+
+export interface ExamCourseCatalogItem {
+  courseId: string;
+  title: string;
+  subtitle: string;
+  description: string;
+  sourceUrl: string;
+  isPublished: boolean;
+  defaultEnrolled: boolean;
+  sortOrder: number;
+  updatedBy?: string;
+  updatedAt?: FirestoreDateValue;
+}
+
+export interface ExamControlItem {
+  examId: string;
+  courseId: string;
+  title: string;
+  serialNumber: number;
+  status: ExamStatus;
+  examDate: string; // YYYY-MM-DD
+  startTime: string; // HH:mm
+  endTime: string; // HH:mm
+  syllabus: string;
+  updatedBy?: string;
+  updatedAt?: FirestoreDateValue;
+}
+
+export interface ExamLeaderboardEntry {
+  userId: string;
+  examId: string;
+  rawExamId: string;
+  examCourseId: string;
+  participantName: string;
+  obtainedMarks: number;
+  totalMarks: number;
+  correctCount: number;
+  wrongCount: number;
+  skippedCount: number;
+  durationSecondsUsed: number;
+  passed: boolean;
+  attemptedAt?: FirestoreDateValue;
+  updatedAt?: FirestoreDateValue;
+}
+
+export interface CourseLeaderboardEntry {
+  userId: string;
+  courseId: string;
+  rawCourseId: string;
+  participantName: string;
+  totalObtainedMarks: number;
+  totalPossibleMarks: number;
+  examsParticipated: number;
+  avgAccuracyPercent: number;
+  totalDurationSeconds: number;
+  updatedAt?: FirestoreDateValue;
+}
+
+export interface ContentSourcesConfig {
+  coursesDriveUrl: string;
+  questionBankDriveUrl: string;
+  booksDriveUrl: string;
+  articlesDriveUrl: string;
+  examsSourceUrl: string;
+  apkUploadDriveUrl: string;
+  updatedBy?: string;
+  updatedAt?: FirestoreDateValue;
+}
+
+export const DEFAULT_CONTENT_SOURCES: ContentSourcesConfig = {
+  coursesDriveUrl: 'https://drive.google.com/drive/folders/1FTKJCe98AEK3VzIyNK8t1siQEXdTUcJ9',
+  questionBankDriveUrl: 'https://drive.google.com/drive/folders/1DMmfgwslw7oEdZDm-moxDJRXQ3QGdd75',
+  booksDriveUrl: 'https://drive.google.com/drive/folders/1mUInz6xBqp6B4w7--k7nrbleiZaG8fW3',
+  articlesDriveUrl: '',
+  examsSourceUrl: '',
+  apkUploadDriveUrl: 'https://drive.google.com/drive/folders/1XqaL7V1Mtnq3XD77nGXuiXRYb9BXza6P',
+};
+
+export interface GlobalAppConfig {
+  defaultDailyWordGoal: number;
+  defaultFlipAnimation: boolean;
+  defaultHaptic: boolean;
+  maintenanceNotice: string;
+  updatedBy?: string;
+  updatedAt?: FirestoreDateValue;
+}
+
+export const DEFAULT_GLOBAL_CONFIG: GlobalAppConfig = {
+  defaultDailyWordGoal: 20,
+  defaultFlipAnimation: true,
+  defaultHaptic: true,
+  maintenanceNotice: '',
+};
+
+export type AdminSection =
+  | 'overview'
+  | 'users'
+  | 'courses'
+  | 'leaderboards'
+  | 'sources'
+  | 'settings';

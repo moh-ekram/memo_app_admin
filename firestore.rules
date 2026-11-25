@@ -1,0 +1,71 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isPrimaryAdmin() {
+      return isSignedIn()
+        && request.auth.token.email == 'mohammad.001ekram@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isPrimaryAdmin()
+        || (isSignedIn()
+          && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isAdmin == true);
+    }
+
+    // Remote Exam Course Catalog: signed-in users can read, only admins can write
+    match /examCourseCatalog/{courseId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    // Remote Exam Status & Routine Overrides: signed-in users can read, only admins can write
+    match /examControls/{examId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    // App Configuration (appConfig/sources & appConfig/global): signed-in read, admin write
+    match /appConfig/{docId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    // User Profiles & Activity Subcollections
+    match /users/{uid} {
+      allow read: if isAdmin() || (isSignedIn() && request.auth.uid == uid);
+      allow create: if isAdmin() || (isSignedIn() && request.auth.uid == uid);
+      allow update: if isAdmin()
+        || (isSignedIn()
+          && request.auth.uid == uid
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'isAdmin', 'isSuspended']));
+      allow delete: if isAdmin();
+
+      match /examEnrollments/{enrollmentId} {
+        allow read, write: if isAdmin() || (isSignedIn() && request.auth.uid == uid);
+      }
+
+      match /examAttempts/{attemptId} {
+        allow read, write: if isAdmin() || (isSignedIn() && request.auth.uid == uid);
+      }
+    }
+
+    // Leaderboards: signed-in users read & submit own entry, admins moderate/delete any entry
+    match /examLeaderboards/{examId}/entries/{userId} {
+      allow read: if isSignedIn();
+      allow create, update: if isAdmin() || (isSignedIn() && request.auth.uid == userId);
+      allow delete: if isAdmin();
+    }
+
+    match /examCourseLeaderboards/{courseId}/entries/{userId} {
+      allow read: if isSignedIn();
+      allow create, update: if isAdmin() || (isSignedIn() && request.auth.uid == userId);
+      allow delete: if isAdmin();
+    }
+  }
+}
