@@ -6,6 +6,7 @@ import {
   CalendarClock,
   ChevronLeft,
   ChevronRight,
+  FileSpreadsheet,
   FileText,
   FolderKanban,
   HelpCircle,
@@ -39,6 +40,7 @@ export const NAV_ITEMS: NavItem[] = [
   { id: 'qb_catalog', label: 'Question Bank', shortLabel: 'Q. Bank', icon: HelpCircle },
   { id: 'articles_catalog', label: 'Articles', shortLabel: 'Articles', icon: FileText },
   { id: 'leaderboards', label: 'Leaderboards', shortLabel: 'Ranks', icon: Trophy },
+  { id: 'templates', label: 'Templates & Guide', shortLabel: 'Templates', icon: FileSpreadsheet },
   { id: 'sources', label: 'Drive Sources', shortLabel: 'Sources', icon: FolderKanban },
   { id: 'settings', label: 'Global Config', shortLabel: 'Config', icon: Settings },
 ];

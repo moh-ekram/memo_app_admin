@@ -1,5 +1,6 @@
 import {
   collection,
+  collectionGroup,
   deleteDoc,
   doc,
   getDoc,
@@ -16,29 +17,46 @@ import { auth, db } from '../lib/firebase';
 import {
   DEFAULT_CONTENT_SOURCES,
   DEFAULT_GLOBAL_CONFIG,
+  type BookAnalyticsResult,
+  type BookReaderStat,
   type ContentCatalogItem,
   type ContentCatalogType,
   type ContentSourcesConfig,
+  type CourseAnalyticsResult,
+  type CourseEnrolledUserStat,
   type CourseLeaderboardEntry,
   type DriveFileItem,
+  type ExamAnalyticsResult,
   type ExamAttempt,
   type ExamControlItem,
   type ExamCourseCatalogItem,
+  type ExamEnrolledUserStat,
   type ExamEnrollment,
   type ExamLeaderboardEntry,
+  type ExamParticipantStat,
   type ExamStatus,
   type ExtraSourceCategory,
   type ExtraSourceItem,
   type GlobalAppConfig,
+  type QbAnalyticsResult,
+  type QbPractitionerStat,
+  type UserBookProgress,
+  type UserCourseProgress,
   type UserProfile,
 } from '../types/memorizer';
+import { normalizeIsoDate, resolveExamStatusByDate } from '../utils/examDate';
 import {
   formatFirestoreError,
   isPrimaryAdminEmail,
   OperationType,
   sanitizeDocId,
 } from '../utils/firestore';
-import { inferCategoryFromFilename, stripFileExtension } from './driveService';
+import {
+  extractDriveFileId,
+  inferCategoryFromFilename,
+  normalizeCourseKey,
+  stripFileExtension,
+} from './driveService';
 
 export const FALLBACK_COURSE_FILENAMES = [
   'Bank-BCS-GRE.xlsx',
@@ -199,6 +217,8 @@ export async function deleteUserRecord(user: UserProfile): Promise<void> {
 export async function fetchUserActivity(uid: string): Promise<{
   enrollments: ExamEnrollment[];
   attempts: ExamAttempt[];
+  courses: UserCourseProgress[];
+  books: UserBookProgress[];
 }> {
   const firestore = requireDb();
   const enrollmentsPath = `users/${uid}/examEnrollments`;
@@ -206,6 +226,8 @@ export async function fetchUserActivity(uid: string): Promise<{
 
   let enrollments: ExamEnrollment[] = [];
   let attempts: ExamAttempt[] = [];
+  let courses: UserCourseProgress[] = [];
+  let books: UserBookProgress[] = [];
 
   try {
     const enrollSnap = await getDocs(collection(firestore, 'users', uid, 'examEnrollments'));
@@ -228,6 +250,8 @@ export async function fetchUserActivity(uid: string): Promise<{
       const data = d.data();
       return {
         id: d.id,
+        examId: data.examId ? String(data.examId) : undefined,
+        examCourseId: data.examCourseId ? String(data.examCourseId) : undefined,
         examTitle: String(data.examTitle ?? 'Untitled Exam'),
         obtainedMarks: Number(data.obtainedMarks ?? 0),
         totalMarks: Number(data.totalMarks ?? 0),
@@ -240,7 +264,38 @@ export async function fetchUserActivity(uid: string): Promise<{
     throw formatFirestoreError(error, OperationType.LIST, attemptsPath, getCurrentUser());
   }
 
-  return { enrollments, attempts };
+  try {
+    const coursesSnap = await getDocs(collection(firestore, 'users', uid, 'courses'));
+    courses = coursesSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: String(data.id ?? d.id),
+        title: String(data.title ?? data.name ?? d.id),
+        createdAt: data.createdAt ?? data.enrolledAt ?? null,
+        updatedAt: data.updatedAt ?? null,
+      };
+    });
+  } catch {
+    // Gracefully keep empty if subcollection doesn't exist
+  }
+
+  try {
+    const booksSnap = await getDocs(collection(firestore, 'users', uid, 'books'));
+    books = booksSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: String(data.id ?? d.id),
+        title: String(data.title ?? data.name ?? d.id),
+        lastReadPage: Number(data.lastReadPage ?? 0),
+        totalPages: Number(data.totalPages ?? 0),
+        updatedAt: data.updatedAt ?? null,
+      };
+    });
+  } catch {
+    // Gracefully keep empty if subcollection doesn't exist
+  }
+
+  return { enrollments, attempts, courses, books };
 }
 
 /* ============================================================
@@ -258,14 +313,29 @@ export async function fetchContentCatalog(): Promise<ContentCatalogItem[]> {
         rawType === 'course' || rawType === 'qb' || rawType === 'book' || rawType === 'article'
           ? rawType
           : 'course';
+      const sourceUrl = String(data.sourceUrl ?? '');
+      const inferredDriveId =
+        typeof data.driveFileId === 'string' && data.driveFileId.trim()
+          ? data.driveFileId.trim()
+          : sourceUrl && !sourceUrl.includes('/drive/folders/')
+            ? (extractDriveFileId(sourceUrl) ?? undefined)
+            : undefined;
       return {
         id: String(data.id ?? d.id),
         type,
         title: String(data.title ?? ''),
         subtitle: String(data.subtitle ?? ''),
         category: String(data.category ?? ''),
-        sourceUrl: String(data.sourceUrl ?? ''),
+        sourceUrl,
         isPublished: Boolean(data.isPublished),
+        isDeleted: Boolean(data.isDeleted),
+        driveFileId: inferredDriveId,
+        sheetName: typeof data.sheetName === 'string' && data.sheetName.trim() ? data.sheetName.trim() : undefined,
+        courseKey:
+          typeof data.courseKey === 'string' && data.courseKey.trim()
+            ? data.courseKey.trim()
+            : normalizeCourseKey(String(data.title ?? d.id)),
+        splitBySheet: Boolean(data.splitBySheet),
         sortOrder: typeof data.sortOrder === 'number' ? data.sortOrder : 0,
         updatedBy: data.updatedBy ? String(data.updatedBy) : undefined,
         updatedAt: data.updatedAt ?? null,
@@ -287,6 +357,11 @@ export async function saveContentCatalogItem(
   if (!docId) {
     throw new Error('Item ID is required.');
   }
+  const cleanUrl = input.sourceUrl.trim();
+  const driveFileId =
+    input.driveFileId?.trim() ||
+    (cleanUrl && !cleanUrl.includes('/drive/folders/') ? (extractDriveFileId(cleanUrl) ?? '') : '');
+  const courseKey = input.courseKey?.trim() || normalizeCourseKey(input.title || docId);
   const path = `contentCatalog/${docId}`;
   try {
     await setDoc(
@@ -297,8 +372,13 @@ export async function saveContentCatalogItem(
         title: input.title.trim(),
         subtitle: input.subtitle.trim(),
         category: input.category.trim(),
-        sourceUrl: input.sourceUrl.trim(),
+        sourceUrl: cleanUrl,
         isPublished: Boolean(input.isPublished),
+        isDeleted: Boolean(input.isDeleted),
+        driveFileId: driveFileId || null,
+        sheetName: input.sheetName?.trim() || null,
+        courseKey,
+        splitBySheet: Boolean(input.splitBySheet),
         sortOrder: Number.isFinite(input.sortOrder) ? input.sortOrder : 0,
         updatedBy: adminActor,
         updatedAt: serverTimestamp(),
@@ -361,16 +441,53 @@ export async function batchToggleCatalogPublished(
 
 export async function deleteContentCatalogItem(
   itemId: string,
+  adminActor: string,
   adminUid: string
 ): Promise<number | null> {
   const firestore = requireDb();
   const docId = sanitizeDocId(itemId);
   const path = `contentCatalog/${docId}`;
   try {
-    await deleteDoc(doc(firestore, 'contentCatalog', docId));
+    // Soft-delete blocklist so Drive rescans never resurrect deleted items and Android removes them
+    await setDoc(
+      doc(firestore, 'contentCatalog', docId),
+      {
+        isDeleted: true,
+        isPublished: false,
+        deletedAt: serverTimestamp(),
+        updatedBy: adminActor,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
     return await bumpCatalogVersion(adminUid);
   } catch (error) {
-    throw formatFirestoreError(error, OperationType.DELETE, path, getCurrentUser());
+    throw formatFirestoreError(error, OperationType.UPDATE, path, getCurrentUser());
+  }
+}
+
+export async function restoreContentCatalogItem(
+  itemId: string,
+  adminActor: string,
+  adminUid: string
+): Promise<number | null> {
+  const firestore = requireDb();
+  const docId = sanitizeDocId(itemId);
+  const path = `contentCatalog/${docId}`;
+  try {
+    await setDoc(
+      doc(firestore, 'contentCatalog', docId),
+      {
+        isDeleted: false,
+        isPublished: true,
+        updatedBy: adminActor,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    return await bumpCatalogVersion(adminUid);
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.UPDATE, path, getCurrentUser());
   }
 }
 
@@ -392,58 +509,89 @@ export async function syncDriveFilesToCatalog(
   mergedItems: ContentCatalogItem[];
   addedCount: number;
   updatedUrlCount: number;
+  skippedDeletedCount: number;
   nextVersion: number | null;
 }> {
   const firestore = requireDb();
   const path = 'contentCatalog';
   const existingOfType = existingItems.filter((i) => i.type === type);
 
-  const byDriveFileId = new Map<string, ContentCatalogItem>();
+  const byDriveFileIdWhole = new Map<string, ContentCatalogItem>();
+  const splitDriveFileIds = new Set<string>();
   const byNormalizedTitle = new Map<string, ContentCatalogItem>();
 
   existingOfType.forEach((item) => {
-    const match = item.sourceUrl.match(/\/(?:file|spreadsheets|document)\/d\/([a-zA-Z0-9_-]+)/);
-    if (match?.[1]) {
-      byDriveFileId.set(match[1], item);
+    const driveId =
+      item.driveFileId ||
+      (!item.sourceUrl.includes('/drive/folders/') ? extractDriveFileId(item.sourceUrl) : null);
+    if (driveId) {
+      if (item.splitBySheet || item.sheetName) {
+        splitDriveFileIds.add(driveId);
+      } else {
+        byDriveFileIdWhole.set(driveId, item);
+      }
     }
-    byNormalizedTitle.set(item.title.trim().toLowerCase(), item);
+    if (!item.sheetName) {
+      const titleKey = normalizeCourseKey(item.title);
+      const prev = byNormalizedTitle.get(titleKey);
+      // Prefer Drive-linked or non-deleted items when indexing by normalized title
+      if (!prev || (!prev.driveFileId && driveId) || (prev.isDeleted && !item.isDeleted)) {
+        byNormalizedTitle.set(titleKey, item);
+      }
+    }
   });
 
   const batch = writeBatch(firestore);
   let addedCount = 0;
   let updatedUrlCount = 0;
+  let skippedDeletedCount = 0;
   let maxSortOrder = existingOfType.reduce((max, i) => Math.max(max, i.sortOrder), 0);
   const nextById = new Map<string, ContentCatalogItem>(
     existingItems.map((item) => [item.id, item])
   );
 
   driveFiles.forEach((file) => {
+    // If this Drive file has already been switched to multi-sheet mode, skip whole-file import
+    if (splitDriveFileIds.has(file.id)) {
+      return;
+    }
+
     const cleanTitle = stripFileExtension(file.name);
     const driveUrl =
       file.webViewLink || `https://drive.google.com/file/d/${file.id}/view`;
 
     const existing =
-      byDriveFileId.get(file.id) ||
-      byNormalizedTitle.get(cleanTitle.toLowerCase()) ||
+      byDriveFileIdWhole.get(file.id) ||
+      byNormalizedTitle.get(normalizeCourseKey(cleanTitle)) ||
       existingOfType.find((it) => it.id === sanitizeDocId(`${type}_drive_${file.id}`));
 
     if (existing) {
-      // Preserve admin edits (title, category, isPublished, sortOrder); update sourceUrl only if empty or fallback placeholder
-      const needsUrlUpdate =
+      // Never resurrect soft-deleted items during Drive rescan
+      if (existing.isDeleted) {
+        skippedDeletedCount += 1;
+        return;
+      }
+
+      const needsUpdate =
         !existing.sourceUrl ||
         existing.sourceUrl.includes('/drive/folders/') ||
-        existing.sourceUrl !== driveUrl;
+        existing.sourceUrl !== driveUrl ||
+        !existing.driveFileId;
 
-      if (needsUrlUpdate) {
+      if (needsUpdate) {
         const updatedItem: ContentCatalogItem = {
           ...existing,
           sourceUrl: driveUrl,
+          driveFileId: file.id,
+          courseKey: existing.courseKey || normalizeCourseKey(existing.title),
           updatedBy: adminActor,
         };
         batch.set(
           doc(firestore, 'contentCatalog', existing.id),
           {
             sourceUrl: driveUrl,
+            driveFileId: file.id,
+            courseKey: updatedItem.courseKey,
             updatedBy: adminActor,
             updatedAt: serverTimestamp(),
           },
@@ -463,6 +611,10 @@ export async function syncDriveFilesToCatalog(
         category: inferCategoryFromFilename(file.name),
         sourceUrl: driveUrl,
         isPublished: true,
+        isDeleted: false,
+        driveFileId: file.id,
+        courseKey: normalizeCourseKey(cleanTitle),
+        splitBySheet: false,
         sortOrder: maxSortOrder,
         updatedBy: adminActor,
       };
@@ -485,6 +637,7 @@ export async function syncDriveFilesToCatalog(
         ),
         addedCount,
         updatedUrlCount,
+        skippedDeletedCount,
         nextVersion,
       };
     }
@@ -492,10 +645,333 @@ export async function syncDriveFilesToCatalog(
       mergedItems: existingItems,
       addedCount: 0,
       updatedUrlCount: 0,
+      skippedDeletedCount,
       nextVersion: null,
     };
   } catch (error) {
     throw formatFirestoreError(error, OperationType.WRITE, path, getCurrentUser());
+  }
+}
+
+export function getCatalogDuplicateIds(
+  type: ContentCatalogType,
+  items: ContentCatalogItem[]
+): Set<string> {
+  const activeOfType = items.filter((i) => i.type === type && !i.isDeleted);
+  const groups = new Map<string, ContentCatalogItem[]>();
+
+  activeOfType.forEach((item) => {
+    const baseKey = normalizeCourseKey(item.title || item.subtitle || item.id);
+    const key = item.sheetName
+      ? `sheet::${item.driveFileId || baseKey}::${item.sheetName.trim().toLowerCase()}`
+      : `whole::${baseKey}`;
+    const list = groups.get(key) ?? [];
+    list.push(item);
+    groups.set(key, list);
+  });
+
+  const duplicateIds = new Set<string>();
+  const scoreItem = (item: ContentCatalogItem): number => {
+    let score = 0;
+    if (item.driveFileId) score += 100;
+    if (item.id.startsWith(`${type}_drive_`)) score += 20;
+    if (item.isPublished) score += 10;
+    if (item.sourceUrl && !item.sourceUrl.includes('/drive/folders/')) score += 5;
+    return score;
+  };
+
+  groups.forEach((group) => {
+    if (group.length <= 1) return;
+    const sorted = [...group].sort(
+      (a, b) => scoreItem(b) - scoreItem(a) || a.sortOrder - b.sortOrder || a.id.localeCompare(b.id)
+    );
+    sorted.slice(1).forEach((dup) => duplicateIds.add(dup.id));
+  });
+
+  return duplicateIds;
+}
+
+export async function deduplicateCatalogItems(
+  type: ContentCatalogType,
+  existingItems: ContentCatalogItem[],
+  adminUid: string
+): Promise<{
+  mergedItems: ContentCatalogItem[];
+  removedCount: number;
+  nextVersion: number | null;
+}> {
+  const firestore = requireDb();
+  const duplicateIds = getCatalogDuplicateIds(type, existingItems);
+  if (duplicateIds.size === 0) {
+    return { mergedItems: existingItems, removedCount: 0, nextVersion: null };
+  }
+
+  const batch = writeBatch(firestore);
+  duplicateIds.forEach((docId) => {
+    batch.delete(doc(firestore, 'contentCatalog', docId));
+  });
+
+  try {
+    await batch.commit();
+    const nextVersion = await bumpCatalogVersion(adminUid);
+    return {
+      mergedItems: existingItems.filter((item) => !duplicateIds.has(item.id)),
+      removedCount: duplicateIds.size,
+      nextVersion,
+    };
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.DELETE, 'contentCatalog', getCurrentUser());
+  }
+}
+
+export async function splitCourseFileIntoSheets(
+  sourceItem: ContentCatalogItem,
+  sheetNames: string[],
+  existingItems: ContentCatalogItem[],
+  adminActor: string,
+  adminUid: string
+): Promise<{
+  mergedItems: ContentCatalogItem[];
+  createdCount: number;
+  nextVersion: number | null;
+}> {
+  const firestore = requireDb();
+  const driveFileId =
+    sourceItem.driveFileId ||
+    (!sourceItem.sourceUrl.includes('/drive/folders/')
+      ? extractDriveFileId(sourceItem.sourceUrl)
+      : null);
+
+  if (!driveFileId) {
+    throw new Error('This course does not have a Google Drive file ID to split by sheet.');
+  }
+  if (sheetNames.length === 0) {
+    throw new Error('No sheets were found inside this workbook.');
+  }
+
+  const batch = writeBatch(firestore);
+  const nextById = new Map<string, ContentCatalogItem>(
+    existingItems.map((item) => [item.id, item])
+  );
+  let maxSort = existingItems
+    .filter((i) => i.type === 'course')
+    .reduce((max, i) => Math.max(max, i.sortOrder), 0);
+
+  // Soft-delete any whole-file item for this driveFileId so only per-sheet courses remain active
+  existingItems.forEach((it) => {
+    if (
+      it.type === 'course' &&
+      (it.id === sourceItem.id || it.driveFileId === driveFileId) &&
+      !it.sheetName
+    ) {
+      batch.set(
+        doc(firestore, 'contentCatalog', it.id),
+        {
+          isDeleted: true,
+          isPublished: false,
+          splitBySheet: true,
+          updatedBy: adminActor,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      nextById.set(it.id, {
+        ...it,
+        isDeleted: true,
+        isPublished: false,
+        splitBySheet: true,
+        updatedBy: adminActor,
+      });
+    }
+  });
+
+  const baseFileLabel = stripFileExtension(sourceItem.subtitle || sourceItem.title);
+  let createdCount = 0;
+
+  sheetNames.forEach((rawSheetName) => {
+    const cleanSheet = rawSheetName.trim();
+    if (!cleanSheet) return;
+    const sheetSlug = cleanSheet
+      .replace(/\s+/g, '_')
+      .replace(/[^\p{L}\p{N}_-]+/gu, '_')
+      .replace(/^_+|_+$/g, '');
+    const docId = sanitizeDocId(`course_drive_${driveFileId}_${sheetSlug || 'sheet'}`);
+    const existingSheetItem = nextById.get(docId);
+
+    if (existingSheetItem) {
+      if (existingSheetItem.isDeleted) {
+        // Reactivate previously merged sheet item
+        const restored: ContentCatalogItem = {
+          ...existingSheetItem,
+          isDeleted: false,
+          isPublished: true,
+          splitBySheet: true,
+          driveFileId,
+          sheetName: cleanSheet,
+          updatedBy: adminActor,
+        };
+        batch.set(
+          doc(firestore, 'contentCatalog', docId),
+          {
+            isDeleted: false,
+            isPublished: true,
+            splitBySheet: true,
+            driveFileId,
+            sheetName: cleanSheet,
+            updatedBy: adminActor,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        nextById.set(docId, restored);
+        createdCount += 1;
+      }
+      return;
+    }
+
+    maxSort += 1;
+    const displayTitle =
+      sheetNames.length === 1 ? baseFileLabel : `${baseFileLabel} — ${cleanSheet}`;
+    const newItem: ContentCatalogItem = {
+      id: docId,
+      type: 'course',
+      title: displayTitle,
+      subtitle: `${sourceItem.subtitle || baseFileLabel} [${cleanSheet}]`,
+      category: sourceItem.category || inferCategoryFromFilename(cleanSheet),
+      sourceUrl: sourceItem.sourceUrl,
+      isPublished: true,
+      isDeleted: false,
+      driveFileId,
+      sheetName: cleanSheet,
+      courseKey: normalizeCourseKey(displayTitle),
+      splitBySheet: true,
+      sortOrder: maxSort,
+      updatedBy: adminActor,
+    };
+    batch.set(doc(firestore, 'contentCatalog', docId), {
+      ...newItem,
+      updatedAt: serverTimestamp(),
+    });
+    nextById.set(docId, newItem);
+    createdCount += 1;
+  });
+
+  try {
+    await batch.commit();
+    const nextVersion = await bumpCatalogVersion(adminUid);
+    return {
+      mergedItems: Array.from(nextById.values()).sort(
+        (a, b) => a.sortOrder - b.sortOrder || a.title.localeCompare(b.title)
+      ),
+      createdCount,
+      nextVersion,
+    };
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.WRITE, 'contentCatalog', getCurrentUser());
+  }
+}
+
+export async function mergeCourseSheetsIntoWholeFile(
+  driveFileId: string,
+  existingItems: ContentCatalogItem[],
+  adminActor: string,
+  adminUid: string
+): Promise<{
+  mergedItems: ContentCatalogItem[];
+  nextVersion: number | null;
+}> {
+  const firestore = requireDb();
+  const batch = writeBatch(firestore);
+  const nextById = new Map<string, ContentCatalogItem>(
+    existingItems.map((item) => [item.id, item])
+  );
+
+  const related = existingItems.filter(
+    (it) => it.type === 'course' && it.driveFileId === driveFileId
+  );
+  const sample = related[0];
+  if (!sample) {
+    return { mergedItems: existingItems, nextVersion: null };
+  }
+
+  // Soft-delete per-sheet rows
+  related.forEach((it) => {
+    if (it.sheetName) {
+      batch.set(
+        doc(firestore, 'contentCatalog', it.id),
+        {
+          isDeleted: true,
+          isPublished: false,
+          splitBySheet: false,
+          updatedBy: adminActor,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      nextById.set(it.id, {
+        ...it,
+        isDeleted: true,
+        isPublished: false,
+        splitBySheet: false,
+        updatedBy: adminActor,
+      });
+    }
+  });
+
+  // Restore or create whole-file doc
+  const wholeDocId = sanitizeDocId(`course_drive_${driveFileId}`);
+  const existingWhole = nextById.get(wholeDocId);
+  const rawFilename = sample.subtitle.replace(/\s*\[[^\]]+\]\s*$/, '').trim() || sample.title;
+  const cleanTitle = stripFileExtension(rawFilename);
+
+  const wholeItem: ContentCatalogItem = existingWhole
+    ? {
+        ...existingWhole,
+        isDeleted: false,
+        isPublished: true,
+        splitBySheet: false,
+        sheetName: undefined,
+        driveFileId,
+        updatedBy: adminActor,
+      }
+    : {
+        id: wholeDocId,
+        type: 'course',
+        title: cleanTitle,
+        subtitle: rawFilename,
+        category: sample.category || inferCategoryFromFilename(rawFilename),
+        sourceUrl: sample.sourceUrl,
+        isPublished: true,
+        isDeleted: false,
+        driveFileId,
+        courseKey: normalizeCourseKey(cleanTitle),
+        splitBySheet: false,
+        sortOrder: sample.sortOrder,
+        updatedBy: adminActor,
+      };
+
+  batch.set(
+    doc(firestore, 'contentCatalog', wholeDocId),
+    {
+      ...wholeItem,
+      sheetName: null,
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+  nextById.set(wholeDocId, wholeItem);
+
+  try {
+    await batch.commit();
+    const nextVersion = await bumpCatalogVersion(adminUid);
+    return {
+      mergedItems: Array.from(nextById.values()).sort(
+        (a, b) => a.sortOrder - b.sortOrder || a.title.localeCompare(b.title)
+      ),
+      nextVersion,
+    };
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.WRITE, 'contentCatalog', getCurrentUser());
   }
 }
 
@@ -696,10 +1172,13 @@ export async function fetchExamControls(): Promise<ExamControlItem[]> {
     const items = snap.docs.map((d) => {
       const data = d.data();
       const rawStatus = String(data.status ?? 'Upcoming');
-      const status: ExamStatus =
+      const storedStatus: ExamStatus =
         rawStatus === 'Running' || rawStatus === 'Archive' || rawStatus === 'Upcoming'
           ? rawStatus
           : 'Upcoming';
+      const runningDate = normalizeIsoDate(data.runningDate || data.examDate || '');
+      const examDate = normalizeIsoDate(data.examDate || runningDate);
+      const status = resolveExamStatusByDate(storedStatus, runningDate);
       const subject = String(data.subject ?? data.subgroup ?? '').trim() || 'General';
       return {
         examId: String(data.examId ?? d.id),
@@ -708,7 +1187,9 @@ export async function fetchExamControls(): Promise<ExamControlItem[]> {
         subject,
         serialNumber: typeof data.serialNumber === 'number' ? data.serialNumber : 1,
         status,
-        examDate: String(data.examDate ?? ''),
+        storedStatus,
+        runningDate,
+        examDate,
         startTime: String(data.startTime ?? ''),
         endTime: String(data.endTime ?? ''),
         syllabus: String(data.syllabus ?? ''),
@@ -729,7 +1210,7 @@ export async function saveExamControl(
   input: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'>,
   adminEmail: string,
   adminUid: string
-): Promise<{ examId: string; nextVersion: number | null }> {
+): Promise<{ examId: string; status: ExamStatus; runningDate: string; nextVersion: number | null }> {
   const firestore = requireDb();
   const docId = sanitizeDocId(input.examId);
   const sanitizedCourseId = sanitizeDocId(input.courseId);
@@ -737,6 +1218,8 @@ export async function saveExamControl(
     throw new Error('Exam ID is required.');
   }
   const cleanSubject = input.subject.trim() || 'General';
+  const cleanRunningDate = normalizeIsoDate(input.runningDate || input.examDate);
+  const computedStatus = resolveExamStatusByDate(input.status, cleanRunningDate);
   const path = `examControls/${docId}`;
   try {
     await setDoc(
@@ -748,8 +1231,9 @@ export async function saveExamControl(
         subject: cleanSubject,
         subgroup: cleanSubject,
         serialNumber: Number.isFinite(input.serialNumber) ? input.serialNumber : 1,
-        status: input.status,
-        examDate: input.examDate.trim(),
+        status: computedStatus,
+        runningDate: cleanRunningDate,
+        examDate: cleanRunningDate,
         startTime: input.startTime.trim(),
         endTime: input.endTime.trim(),
         syllabus: input.syllabus.trim(),
@@ -760,7 +1244,7 @@ export async function saveExamControl(
       { merge: true }
     );
     const nextVersion = await bumpCatalogVersion(adminUid);
-    return { examId: docId, nextVersion };
+    return { examId: docId, status: computedStatus, runningDate: cleanRunningDate, nextVersion };
   } catch (error) {
     throw formatFirestoreError(error, OperationType.WRITE, path, getCurrentUser());
   }
@@ -784,6 +1268,39 @@ export async function updateExamStatus(
     return await bumpCatalogVersion(adminUid);
   } catch (error) {
     throw formatFirestoreError(error, OperationType.UPDATE, path, getCurrentUser());
+  }
+}
+
+export async function syncDailyExamStatuses(
+  exams: ExamControlItem[],
+  adminEmail: string,
+  adminUid: string
+): Promise<{ updatedCount: number; nextVersion: number | null }> {
+  const firestore = requireDb();
+  const stale = exams.filter((ex) => ex.storedStatus && ex.storedStatus !== ex.status);
+  if (stale.length === 0) {
+    return { updatedCount: 0, nextVersion: null };
+  }
+
+  const batch = writeBatch(firestore);
+  stale.forEach((ex) => {
+    const docId = sanitizeDocId(ex.examId);
+    const cleanRunningDate = normalizeIsoDate(ex.runningDate || ex.examDate);
+    batch.update(doc(firestore, 'examControls', docId), {
+      status: ex.status,
+      runningDate: cleanRunningDate,
+      examDate: cleanRunningDate,
+      updatedBy: adminEmail,
+      updatedAt: serverTimestamp(),
+    });
+  });
+
+  try {
+    await batch.commit();
+    const nextVersion = await bumpCatalogVersion(adminUid);
+    return { updatedCount: stale.length, nextVersion };
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.UPDATE, 'examControls', getCurrentUser());
   }
 }
 
@@ -856,6 +1373,8 @@ export async function importParsedExamWorkbook(
       const cid = sanitizeDocId(exam.courseId);
       if (!eid) return;
       const cleanSubject = exam.subject.trim() || 'General';
+      const cleanRunningDate = normalizeIsoDate(exam.runningDate || exam.examDate);
+      const computedStatus = resolveExamStatusByDate(exam.status, cleanRunningDate);
       batch.set(
         doc(firestore, 'examControls', eid),
         {
@@ -865,8 +1384,9 @@ export async function importParsedExamWorkbook(
           subject: cleanSubject,
           subgroup: cleanSubject,
           serialNumber: Number.isFinite(exam.serialNumber) ? exam.serialNumber : 1,
-          status: exam.status,
-          examDate: exam.examDate.trim(),
+          status: computedStatus,
+          runningDate: cleanRunningDate,
+          examDate: cleanRunningDate,
           startTime: exam.startTime.trim(),
           endTime: exam.endTime.trim(),
           syllabus: exam.syllabus.trim(),
@@ -1216,4 +1736,454 @@ export async function saveMaintenanceNoticeOnly(
   } catch (error) {
     throw formatFirestoreError(error, OperationType.WRITE, path, getCurrentUser());
   }
+}
+
+/* ============================================================
+ * Cross-User CollectionGroup Analytics
+ * ============================================================ */
+function buildUserLookup(users: UserProfile[]): Map<string, UserProfile> {
+  const map = new Map<string, UserProfile>();
+  users.forEach((u) => map.set(u.uid, u));
+  return map;
+}
+
+function getUidFromDocRef(ref: { parent?: { parent?: { id?: string } | null } | null }): string {
+  return ref.parent?.parent?.id ?? 'unknown';
+}
+
+function buildMatchTokens(values: Array<string | undefined>): Set<string> {
+  const set = new Set<string>();
+  values.forEach((val) => {
+    if (!val) return;
+    const raw = val.trim().toLowerCase();
+    if (raw) set.add(raw);
+    const norm = normalizeCourseKey(val);
+    if (norm) set.add(norm);
+    const stripped = stripFileExtension(val).trim().toLowerCase();
+    if (stripped) set.add(stripped);
+  });
+  return set;
+}
+
+export async function fetchCourseAnalytics(
+  item: ContentCatalogItem,
+  users: UserProfile[]
+): Promise<CourseAnalyticsResult> {
+  const firestore = requireDb();
+  const userMap = buildUserLookup(users);
+  const tokens = buildMatchTokens([
+    item.id,
+    item.courseKey,
+    item.title,
+    item.sheetName,
+    stripFileExtension(item.subtitle),
+  ]);
+
+  let coursesSnap;
+  let wordsSnap;
+  try {
+    [coursesSnap, wordsSnap] = await Promise.all([
+      getDocs(collectionGroup(firestore, 'courses')),
+      getDocs(collectionGroup(firestore, 'words')),
+    ]);
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.LIST, 'collectionGroup(courses|words)', getCurrentUser());
+  }
+
+  const enrolledByUid = new Map<
+    string,
+    { userCourseId: string; enrolledAt: unknown }
+  >();
+
+  coursesSnap.docs.forEach((d) => {
+    const data = d.data();
+    const uid = getUidFromDocRef(d.ref);
+    const cid = String(data.id ?? d.id);
+    const ctitle = String(data.title ?? data.name ?? '');
+    const ckey = String(data.courseKey ?? '');
+
+    const candidateTokens = [
+      cid.trim().toLowerCase(),
+      normalizeCourseKey(cid),
+      ctitle.trim().toLowerCase(),
+      normalizeCourseKey(ctitle),
+      ckey.trim().toLowerCase(),
+      normalizeCourseKey(ckey),
+    ];
+
+    if (candidateTokens.some((t) => t && tokens.has(t))) {
+      enrolledByUid.set(uid, {
+        userCourseId: cid,
+        enrolledAt: data.createdAt ?? data.enrolledAt ?? data.updatedAt ?? null,
+      });
+    }
+  });
+
+  const wordStatsByUid = new Map<string, { knowCount: number; totalWords: number }>();
+
+  wordsSnap.docs.forEach((d) => {
+    const data = d.data();
+    const uid = getUidFromDocRef(d.ref);
+    const enrolledInfo = enrolledByUid.get(uid);
+    const wCourseId = String(data.courseId ?? '');
+    const wCourseTitle = String(data.courseTitle ?? '');
+
+    const matchesEnrolledId =
+      enrolledInfo &&
+      (wCourseId === enrolledInfo.userCourseId ||
+        normalizeCourseKey(wCourseId) === normalizeCourseKey(enrolledInfo.userCourseId));
+
+    const matchesCatalogTokens =
+      tokens.has(wCourseId.trim().toLowerCase()) ||
+      tokens.has(normalizeCourseKey(wCourseId)) ||
+      (wCourseTitle &&
+        (tokens.has(wCourseTitle.trim().toLowerCase()) ||
+          tokens.has(normalizeCourseKey(wCourseTitle))));
+
+    if (!matchesEnrolledId && !matchesCatalogTokens) return;
+
+    if (!enrolledByUid.has(uid)) {
+      enrolledByUid.set(uid, { userCourseId: wCourseId || item.id, enrolledAt: data.updatedAt ?? null });
+    }
+
+    const current = wordStatsByUid.get(uid) ?? { knowCount: 0, totalWords: 0 };
+    current.totalWords += 1;
+    if (String(data.status ?? '').toLowerCase() === 'know') {
+      current.knowCount += 1;
+    }
+    wordStatsByUid.set(uid, current);
+  });
+
+  const stats: CourseEnrolledUserStat[] = Array.from(enrolledByUid.entries()).map(
+    ([uid, info]) => {
+      const profile = userMap.get(uid);
+      const wordStat = wordStatsByUid.get(uid) ?? { knowCount: 0, totalWords: 0 };
+      const learningPercent =
+        wordStat.totalWords > 0
+          ? Math.round((wordStat.knowCount / wordStat.totalWords) * 1000) / 10
+          : 0;
+      return {
+        uid,
+        displayName: profile?.displayName || 'Unknown User',
+        email: profile?.email || profile?.phoneNumber || uid,
+        enrolledAt: info.enrolledAt as CourseEnrolledUserStat['enrolledAt'],
+        knowCount: wordStat.knowCount,
+        totalWords: wordStat.totalWords,
+        learningPercent,
+      };
+    }
+  );
+
+  stats.sort((a, b) => b.learningPercent - a.learningPercent || b.totalWords - a.totalWords);
+
+  const totalEnrolled = stats.length;
+  const totalWordsTracked = stats.reduce((acc, s) => acc + s.totalWords, 0);
+  const totalWordsKnown = stats.reduce((acc, s) => acc + s.knowCount, 0);
+  const avgLearningPercent =
+    totalEnrolled > 0
+      ? Math.round((stats.reduce((acc, s) => acc + s.learningPercent, 0) / totalEnrolled) * 10) /
+        10
+      : 0;
+
+  return {
+    totalEnrolled,
+    avgLearningPercent,
+    totalWordsTracked,
+    totalWordsKnown,
+    users: stats,
+  };
+}
+
+export async function fetchBookAnalytics(
+  item: ContentCatalogItem,
+  users: UserProfile[]
+): Promise<BookAnalyticsResult> {
+  const firestore = requireDb();
+  const userMap = buildUserLookup(users);
+  const tokens = buildMatchTokens([
+    item.id,
+    item.driveFileId,
+    item.title,
+    stripFileExtension(item.subtitle),
+  ]);
+
+  let booksSnap;
+  try {
+    booksSnap = await getDocs(collectionGroup(firestore, 'books'));
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.LIST, 'collectionGroup(books)', getCurrentUser());
+  }
+
+  const readers: BookReaderStat[] = [];
+  booksSnap.docs.forEach((d) => {
+    const data = d.data();
+    const uid = getUidFromDocRef(d.ref);
+    const bid = String(data.id ?? d.id);
+    const btitle = String(data.title ?? data.name ?? '');
+    const bDriveId = String(data.driveFileId ?? '');
+
+    const candidates = [
+      bid.trim().toLowerCase(),
+      normalizeCourseKey(bid),
+      btitle.trim().toLowerCase(),
+      normalizeCourseKey(btitle),
+      bDriveId.trim().toLowerCase(),
+    ];
+
+    if (!candidates.some((t) => t && tokens.has(t))) return;
+
+    const lastReadPage = Math.max(0, Number(data.lastReadPage ?? 0));
+    const totalPages = Math.max(0, Number(data.totalPages ?? 0));
+    const rawPct = totalPages > 0 ? Math.min(100, (lastReadPage / totalPages) * 100) : 0;
+    const progressPercent = Math.round(rawPct * 10) / 10;
+    const profile = userMap.get(uid);
+
+    readers.push({
+      uid,
+      displayName: profile?.displayName || 'Unknown User',
+      email: profile?.email || profile?.phoneNumber || uid,
+      lastReadPage,
+      totalPages,
+      progressPercent,
+      updatedAt: (data.updatedAt ?? data.lastReadAt ?? null) as BookReaderStat['updatedAt'],
+    });
+  });
+
+  readers.sort((a, b) => b.progressPercent - a.progressPercent);
+
+  const totalReaders = readers.length;
+  const avgProgressPercent =
+    totalReaders > 0
+      ? Math.round((readers.reduce((acc, r) => acc + r.progressPercent, 0) / totalReaders) * 10) /
+        10
+      : 0;
+
+  return { totalReaders, avgProgressPercent, users: readers };
+}
+
+export async function fetchQbAnalytics(
+  item: ContentCatalogItem,
+  users: UserProfile[]
+): Promise<QbAnalyticsResult> {
+  const firestore = requireDb();
+  const userMap = buildUserLookup(users);
+  const tokens = buildMatchTokens([
+    item.id,
+    item.title,
+    item.subtitle,
+    stripFileExtension(item.subtitle),
+  ]);
+
+  let qbSnap;
+  try {
+    qbSnap = await getDocs(collectionGroup(firestore, 'qbProgress'));
+  } catch (error) {
+    throw formatFirestoreError(
+      error,
+      OperationType.LIST,
+      'collectionGroup(qbProgress)',
+      getCurrentUser()
+    );
+  }
+
+  const byUid = new Map<
+    string,
+    { answeredCount: number; correctCount: number; updatedAt: unknown }
+  >();
+
+  qbSnap.docs.forEach((d) => {
+    const data = d.data();
+    const uid = getUidFromDocRef(d.ref);
+    const bankName = String(data.bankName ?? data.questionBank ?? data.title ?? '');
+    const bankId = String(data.bankId ?? '');
+
+    const candidates = [
+      bankName.trim().toLowerCase(),
+      normalizeCourseKey(bankName),
+      stripFileExtension(bankName).trim().toLowerCase(),
+      bankId.trim().toLowerCase(),
+      normalizeCourseKey(bankId),
+    ];
+
+    if (!candidates.some((t) => t && tokens.has(t))) return;
+
+    const current = byUid.get(uid) ?? { answeredCount: 0, correctCount: 0, updatedAt: null };
+    if (typeof data.answeredCount === 'number' || typeof data.totalAnswered === 'number') {
+      current.answeredCount += Number(data.answeredCount ?? data.totalAnswered ?? 0);
+      current.correctCount += Number(data.correctCount ?? 0);
+    } else {
+      current.answeredCount += 1;
+      const isCorrect =
+        data.isCorrect === true ||
+        data.correct === true ||
+        String(data.status ?? '').toLowerCase() === 'correct';
+      if (isCorrect) current.correctCount += 1;
+    }
+    current.updatedAt = data.updatedAt ?? data.answeredAt ?? current.updatedAt;
+    byUid.set(uid, current);
+  });
+
+  const practitioners: QbPractitionerStat[] = Array.from(byUid.entries()).map(([uid, val]) => {
+    const profile = userMap.get(uid);
+    const accuracyPercent =
+      val.answeredCount > 0
+        ? Math.round((val.correctCount / val.answeredCount) * 1000) / 10
+        : 0;
+    return {
+      uid,
+      displayName: profile?.displayName || 'Unknown User',
+      email: profile?.email || profile?.phoneNumber || uid,
+      answeredCount: val.answeredCount,
+      correctCount: val.correctCount,
+      accuracyPercent,
+      updatedAt: val.updatedAt as QbPractitionerStat['updatedAt'],
+    };
+  });
+
+  practitioners.sort((a, b) => b.answeredCount - a.answeredCount || b.accuracyPercent - a.accuracyPercent);
+
+  const totalPracticedUsers = practitioners.length;
+  const totalQuestionsAnswered = practitioners.reduce((acc, p) => acc + p.answeredCount, 0);
+  const avgAccuracyPercent =
+    totalPracticedUsers > 0
+      ? Math.round(
+          (practitioners.reduce((acc, p) => acc + p.accuracyPercent, 0) / totalPracticedUsers) * 10
+        ) / 10
+      : 0;
+
+  return {
+    totalPracticedUsers,
+    totalQuestionsAnswered,
+    avgAccuracyPercent,
+    users: practitioners,
+  };
+}
+
+export async function fetchExamAnalytics(params: {
+  course?: ExamCourseCatalogItem;
+  exam?: ExamControlItem;
+  users: UserProfile[];
+}): Promise<ExamAnalyticsResult> {
+  const firestore = requireDb();
+  const userMap = buildUserLookup(params.users);
+  const targetCourseId = params.course?.courseId || params.exam?.courseId || '';
+  const targetExamId = params.exam?.examId || '';
+
+  const courseTokens = buildMatchTokens([targetCourseId, params.course?.title]);
+  const examTokens = buildMatchTokens([targetExamId, params.exam?.title]);
+
+  let enrollSnap;
+  let attemptSnap;
+  try {
+    [enrollSnap, attemptSnap] = await Promise.all([
+      getDocs(collectionGroup(firestore, 'examEnrollments')),
+      getDocs(collectionGroup(firestore, 'examAttempts')),
+    ]);
+  } catch (error) {
+    throw formatFirestoreError(
+      error,
+      OperationType.LIST,
+      'collectionGroup(examEnrollments|examAttempts)',
+      getCurrentUser()
+    );
+  }
+
+  const enrolledUsers: ExamEnrolledUserStat[] = [];
+  const seenEnrolledUids = new Set<string>();
+
+  enrollSnap.docs.forEach((d) => {
+    const data = d.data();
+    if (data.isEnrolled === false) return;
+    const uid = getUidFromDocRef(d.ref);
+    const eid = String(data.id ?? data.courseId ?? d.id);
+    const etitle = String(data.title ?? '');
+    const candidates = [
+      eid.trim().toLowerCase(),
+      normalizeCourseKey(eid),
+      etitle.trim().toLowerCase(),
+      normalizeCourseKey(etitle),
+    ];
+
+    if (candidates.some((t) => t && courseTokens.has(t)) && !seenEnrolledUids.has(uid)) {
+      seenEnrolledUids.add(uid);
+      const profile = userMap.get(uid);
+      enrolledUsers.push({
+        uid,
+        displayName: profile?.displayName || 'Unknown User',
+        email: profile?.email || profile?.phoneNumber || uid,
+        enrolledAt: (data.updatedAt ?? null) as ExamEnrolledUserStat['enrolledAt'],
+      });
+    }
+  });
+
+  const participants: ExamParticipantStat[] = [];
+  attemptSnap.docs.forEach((d) => {
+    const data = d.data();
+    const uid = getUidFromDocRef(d.ref);
+    const attExamId = String(data.examId ?? d.id);
+    const attCourseId = String(data.examCourseId ?? data.courseId ?? '');
+    const attExamTitle = String(data.examTitle ?? '');
+
+    let matches = false;
+    if (params.exam) {
+      const cands = [
+        attExamId.trim().toLowerCase(),
+        normalizeCourseKey(attExamId),
+        attExamTitle.trim().toLowerCase(),
+        normalizeCourseKey(attExamTitle),
+      ];
+      matches = cands.some((t) => t && examTokens.has(t));
+    } else if (params.course) {
+      const cands = [
+        attCourseId.trim().toLowerCase(),
+        normalizeCourseKey(attCourseId),
+      ];
+      matches = cands.some((t) => t && courseTokens.has(t));
+    }
+
+    if (!matches) return;
+
+    const obtainedMarks = Number(data.obtainedMarks ?? 0);
+    const totalMarks = Number(data.totalMarks ?? 0);
+    const scorePercent =
+      totalMarks > 0 ? Math.round((obtainedMarks / totalMarks) * 1000) / 10 : 0;
+    const profile = userMap.get(uid);
+
+    participants.push({
+      uid,
+      displayName: profile?.displayName || 'Unknown User',
+      email: profile?.email || profile?.phoneNumber || uid,
+      examTitle: attExamTitle || targetExamId || 'Exam',
+      obtainedMarks,
+      totalMarks,
+      scorePercent,
+      passed: Boolean(data.passed),
+      attemptedAt: (data.attemptedAt ?? null) as ExamParticipantStat['attemptedAt'],
+    });
+  });
+
+  participants.sort((a, b) => b.scorePercent - a.scorePercent);
+
+  const participatedCount = participants.length;
+  const avgScorePercent =
+    participatedCount > 0
+      ? Math.round(
+          (participants.reduce((acc, p) => acc + p.scorePercent, 0) / participatedCount) * 10
+        ) / 10
+      : 0;
+  const passRatePercent =
+    participatedCount > 0
+      ? Math.round(
+          (participants.filter((p) => p.passed).length / participatedCount) * 1000
+        ) / 10
+      : 0;
+
+  return {
+    enrolledCount: enrolledUsers.length,
+    participatedCount,
+    avgScorePercent,
+    passRatePercent,
+    enrolledUsers,
+    participants,
+  };
 }

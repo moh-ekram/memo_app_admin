@@ -18,7 +18,13 @@ import {
   toggleUserSuspension,
   updateUserGoalAndExam,
 } from '../../services/memorizerService';
-import type { ExamAttempt, ExamEnrollment, UserProfile } from '../../types/memorizer';
+import type {
+  ExamAttempt,
+  ExamEnrollment,
+  UserBookProgress,
+  UserCourseProgress,
+  UserProfile,
+} from '../../types/memorizer';
 import { formatDateTime, formatRelativeTime, isPrimaryAdminEmail } from '../../utils/firestore';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { StatusBadge } from '../StatusBadge';
@@ -52,6 +58,8 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
   const [activityLoading, setActivityLoading] = useState(false);
   const [enrollments, setEnrollments] = useState<ExamEnrollment[]>([]);
   const [attempts, setAttempts] = useState<ExamAttempt[]>([]);
+  const [userCourses, setUserCourses] = useState<UserCourseProgress[]>([]);
+  const [userBooks, setUserBooks] = useState<UserBookProgress[]>([]);
 
   const counts = useMemo(
     () => ({
@@ -188,10 +196,14 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
     setActivityLoading(true);
     setEnrollments([]);
     setAttempts([]);
+    setUserCourses([]);
+    setUserBooks([]);
     try {
       const result = await fetchUserActivity(target.uid);
       setEnrollments(result.enrollments);
       setAttempts(result.attempts);
+      setUserCourses(result.courses);
+      setUserBooks(result.books);
     } catch (err) {
       showToast(
         'Could not load user activity',
@@ -684,6 +696,83 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
                         />
                       </div>
                     ))}
+                  </div>
+                )}
+              </section>
+
+              {/* Enrolled Courses */}
+              <section>
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                    Enrolled Courses
+                  </h4>
+                  <span className="font-mono text-xs text-slate-400 tabular-nums">
+                    {userCourses.length}
+                  </span>
+                </div>
+                {activityLoading ? (
+                  <div className="mt-3 space-y-2">
+                    <div className="h-10 animate-pulse rounded-lg bg-slate-100" />
+                  </div>
+                ) : userCourses.length === 0 ? (
+                  <p className="mt-3 rounded-lg border border-dashed border-slate-200 py-4 text-center text-xs text-slate-500">
+                    No vocabulary courses synced.
+                  </p>
+                ) : (
+                  <div className="mt-3 divide-y divide-slate-100 rounded-lg border border-slate-200">
+                    {userCourses.map((c) => (
+                      <div key={c.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-medium text-slate-900">{c.title}</p>
+                          <p className="truncate font-mono text-[11px] text-slate-500">
+                            {c.id} · {formatDateTime(c.updatedAt || c.createdAt)}
+                          </p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* E-Books Progress */}
+              <section>
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                    E-Books Opened
+                  </h4>
+                  <span className="font-mono text-xs text-slate-400 tabular-nums">
+                    {userBooks.length}
+                  </span>
+                </div>
+                {activityLoading ? (
+                  <div className="mt-3 space-y-2">
+                    <div className="h-10 animate-pulse rounded-lg bg-slate-100" />
+                  </div>
+                ) : userBooks.length === 0 ? (
+                  <p className="mt-3 rounded-lg border border-dashed border-slate-200 py-4 text-center text-xs text-slate-500">
+                    No e-book reading progress synced.
+                  </p>
+                ) : (
+                  <div className="mt-3 divide-y divide-slate-100 rounded-lg border border-slate-200">
+                    {userBooks.map((b) => {
+                      const pct =
+                        b.totalPages > 0
+                          ? Math.min(100, Math.round((b.lastReadPage / b.totalPages) * 1000) / 10)
+                          : 0;
+                      return (
+                        <div key={b.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-medium text-slate-900">{b.title}</p>
+                            <p className="truncate font-mono text-[11px] text-slate-500">
+                              Page {b.lastReadPage}/{b.totalPages || '—'} · {formatDateTime(b.updatedAt)}
+                            </p>
+                          </div>
+                          <span className="font-mono text-xs font-semibold text-indigo-700 tabular-nums">
+                            {pct}%
+                          </span>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </section>

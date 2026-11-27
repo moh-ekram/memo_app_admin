@@ -1,9 +1,13 @@
 import { useMemo, useState } from 'react';
 import {
+  BarChart3,
+  BookOpen,
   Calendar,
   Check,
   ChevronDown,
   ChevronRight,
+  Copy,
+  Download,
   ExternalLink,
   FileSpreadsheet,
   HardDrive,
@@ -33,30 +37,44 @@ import {
   importParsedExamWorkbook,
   saveExamControl,
   saveExamCourse,
+  syncDailyExamStatuses,
   toggleCourseDefaultEnrolled,
   toggleCoursePublished,
   toggleExamControlPublished,
   updateExamStatus,
 } from '../../services/memorizerService';
+import {
+  downloadExamMultiSheetTemplate,
+  downloadExamSingleSheetCsvTemplate,
+} from '../../services/templateGenerator';
 import type {
   DriveFileItem,
   ExamControlItem,
   ExamCourseCatalogItem,
   ExamStatus,
+  UserProfile,
 } from '../../types/memorizer';
+import {
+  getTodayDateString,
+  normalizeIsoDate,
+  resolveExamStatusByDate,
+} from '../../utils/examDate';
 import { isSafeHttpUrl, sanitizeDocId } from '../../utils/firestore';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { StatusBadge, examStatusToTone } from '../StatusBadge';
+import { ExamAnalyticsDrawer } from './AnalyticsDrawers';
 
 interface ExamsHierarchyViewProps {
   loading: boolean;
   examsSourceUrl: string;
   courses: ExamCourseCatalogItem[];
   examControls: ExamControlItem[];
+  users: UserProfile[];
   onCoursesChange: (next: ExamCourseCatalogItem[]) => void;
   onExamControlsChange: (next: ExamControlItem[]) => void;
   onCatalogVersionBumped: (nextVersion: number | null) => void;
   onOpenExamLeaderboard: (examId: string) => void;
+  onOpenTemplatesGuide?: (tab: 'exam') => void;
 }
 
 const EMPTY_COURSE_FORM: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'> = {
@@ -76,8 +94,9 @@ const EMPTY_CONTROL_FORM: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
   title: '',
   subject: 'General',
   serialNumber: 1,
-  status: 'Upcoming',
-  examDate: '',
+  status: 'Running',
+  runningDate: getTodayDateString(),
+  examDate: getTodayDateString(),
   startTime: '10:00',
   endTime: '11:00',
   syllabus: '',
@@ -91,14 +110,22 @@ export function ExamsHierarchyView({
   examsSourceUrl,
   courses,
   examControls,
+  users,
   onCoursesChange,
   onExamControlsChange,
   onCatalogVersionBumped,
   onOpenExamLeaderboard,
+  onOpenTemplatesGuide,
 }: ExamsHierarchyViewProps) {
   const { user, driveAccessToken, reconnectGoogleDrive, clearDriveToken, reconnectingDrive } =
     useAuth();
   const { showToast } = useToast();
+
+  const [analyticsTarget, setAnalyticsTarget] = useState<
+    | { kind: 'course'; course: ExamCourseCatalogItem }
+    | { kind: 'exam'; exam: ExamControlItem }
+    | null
+  >(null);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<ExamStatus | 'all'>('all');
@@ -125,10 +152,11 @@ export function ExamsHierarchyView({
   const [inlineDraft, setInlineDraft] = useState({
     serialNumber: 1,
     subject: 'General',
-    examDate: '',
+    runningDate: '',
     startTime: '',
     endTime: '',
     syllabus: '',
+    markArchive: false,
   });
 
   // Import from Drive / Excel modal
@@ -141,8 +169,13 @@ export function ExamsHierarchyView({
   const [importError, setImportError] = useState<string | null>(null);
 
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [syncingDaily, setSyncingDaily] = useState(false);
 
   const courseIdsSet = useMemo(() => new Set(courses.map((c) => c.courseId)), [courses]);
+  const staleStatusCount = useMemo(
+    () => examControls.filter((ex) => ex.storedStatus && ex.storedStatus !== ex.status).length,
+    [examControls]
+  );
 
   const filteredExams = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -329,16 +362,21 @@ export function ExamsHierarchyView({
     setEditingExamId(null);
     const targetCourse = defaultCourseId || courses[0]?.courseId || '';
     const countInCourse = examControls.filter((e) => e.courseId === targetCourse).length;
+    const today = getTodayDateString();
     setControlForm({
       ...EMPTY_CONTROL_FORM,
       courseId: targetCourse,
       serialNumber: countInCourse + 1,
+      runningDate: today,
+      examDate: today,
+      status: 'Running',
     });
     setControlModalOpen(true);
   };
 
   const openEditControl = (item: ExamControlItem) => {
     setEditingExamId(item.examId);
+    const dateVal = normalizeIsoDate(item.runningDate || item.examDate);
     setControlForm({
       examId: item.examId,
       courseId: item.courseId,
@@ -346,7 +384,8 @@ export function ExamsHierarchyView({
       subject: item.subject || 'General',
       serialNumber: item.serialNumber,
       status: item.status,
-      examDate: item.examDate,
+      runningDate: dateVal,
+      examDate: dateVal,
       startTime: item.startTime,
       endTime: item.endTime,
       syllabus: item.syllabus,
@@ -367,17 +406,27 @@ export function ExamsHierarchyView({
 
     setSavingControl(true);
     try {
-      const { examId: savedId, nextVersion } = await saveExamControl(
-        controlForm,
-        user.email,
-        user.uid
-      );
+      const cleanDate = normalizeIsoDate(controlForm.runningDate || controlForm.examDate);
+      const { examId: savedId, status: savedStatus, runningDate: savedDate, nextVersion } =
+        await saveExamControl(
+          {
+            ...controlForm,
+            runningDate: cleanDate,
+            examDate: cleanDate,
+          },
+          user.email,
+          user.uid
+        );
       const nextItem: ExamControlItem = {
         ...controlForm,
         examId: savedId,
         courseId: sanitizedCourse,
         title: controlForm.title.trim(),
         subject: controlForm.subject.trim() || 'General',
+        status: savedStatus,
+        storedStatus: savedStatus,
+        runningDate: savedDate,
+        examDate: savedDate,
         syllabus: controlForm.syllabus.trim(),
         updatedBy: user.email,
       };
@@ -391,7 +440,7 @@ export function ExamsHierarchyView({
         )
       );
       onCatalogVersionBumped(nextVersion);
-      showToast(exists ? 'Exam updated' : 'Exam added', 'success');
+      showToast(exists ? 'Exam updated' : 'Exam added', 'success', `Status: ${savedStatus}`);
       setControlModalOpen(false);
     } catch (err) {
       showToast('Save failed', 'error', err instanceof Error ? err.message : undefined);
@@ -401,19 +450,140 @@ export function ExamsHierarchyView({
   };
 
   const handleQuickStatus = async (item: ExamControlItem, nextStatus: ExamStatus) => {
-    if (!user?.email || !user?.uid || item.status === nextStatus) return;
+    if (!user?.email || !user?.uid) return;
+    const today = getTodayDateString();
+
+    if (nextStatus === 'Archive') {
+      if (item.status === 'Archive' && item.storedStatus === 'Archive') return;
+      setBusyId(item.examId);
+      try {
+        const nextVersion = await updateExamStatus(item.examId, 'Archive', user.email, user.uid);
+        onExamControlsChange(
+          examControls.map((c) =>
+            c.examId === item.examId ? { ...c, status: 'Archive', storedStatus: 'Archive' } : c
+          )
+        );
+        onCatalogVersionBumped(nextVersion);
+        showToast('Exam archived', 'success', item.title);
+      } catch (err) {
+        showToast('Archive failed', 'error', err instanceof Error ? err.message : undefined);
+      } finally {
+        setBusyId(null);
+      }
+      return;
+    }
+
+    if (nextStatus === 'Running') {
+      setBusyId(item.examId);
+      try {
+        const payload: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
+          examId: item.examId,
+          courseId: item.courseId,
+          title: item.title,
+          subject: item.subject,
+          serialNumber: item.serialNumber,
+          status: 'Running',
+          runningDate: today,
+          examDate: today,
+          startTime: item.startTime,
+          endTime: item.endTime,
+          syllabus: item.syllabus,
+          isPublished: item.isPublished,
+        };
+        const { nextVersion } = await saveExamControl(payload, user.email, user.uid);
+        onExamControlsChange(
+          examControls.map((c) =>
+            c.examId === item.examId
+              ? {
+                  ...c,
+                  status: 'Running',
+                  storedStatus: 'Running',
+                  runningDate: today,
+                  examDate: today,
+                }
+              : c
+          )
+        );
+        onCatalogVersionBumped(nextVersion);
+        showToast('Exam set to Running', 'success', `RunningDate updated to ${today}`);
+      } catch (err) {
+        showToast('Update failed', 'error', err instanceof Error ? err.message : undefined);
+      } finally {
+        setBusyId(null);
+      }
+      return;
+    }
+
+    // Upcoming: only valid when RunningDate is in the future (today < runningDate)
+    const currentDate = normalizeIsoDate(item.runningDate || item.examDate);
+    if (!currentDate || today >= currentDate) {
+      openInlineRoutine(item);
+      showToast(
+        'Set a future RunningDate',
+        'info',
+        `Choose a RunningDate after ${today} for Upcoming status.`
+      );
+      return;
+    }
+
     setBusyId(item.examId);
     try {
-      const nextVersion = await updateExamStatus(item.examId, nextStatus, user.email, user.uid);
+      const payload: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
+        examId: item.examId,
+        courseId: item.courseId,
+        title: item.title,
+        subject: item.subject,
+        serialNumber: item.serialNumber,
+        status: 'Upcoming',
+        runningDate: currentDate,
+        examDate: currentDate,
+        startTime: item.startTime,
+        endTime: item.endTime,
+        syllabus: item.syllabus,
+        isPublished: item.isPublished,
+      };
+      const { nextVersion } = await saveExamControl(payload, user.email, user.uid);
       onExamControlsChange(
-        examControls.map((c) => (c.examId === item.examId ? { ...c, status: nextStatus } : c))
+        examControls.map((c) =>
+          c.examId === item.examId
+            ? { ...c, status: 'Upcoming', storedStatus: 'Upcoming' }
+            : c
+        )
       );
       onCatalogVersionBumped(nextVersion);
-      showToast(`Exam marked ${nextStatus}`, 'success', item.title);
+      showToast('Exam restored to Upcoming', 'success', `RunningDate: ${currentDate}`);
     } catch (err) {
-      showToast('Status update failed', 'error', err instanceof Error ? err.message : undefined);
+      showToast('Update failed', 'error', err instanceof Error ? err.message : undefined);
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleSyncDailyStatuses = async () => {
+    if (!user?.email || !user?.uid || staleStatusCount === 0) return;
+    setSyncingDaily(true);
+    try {
+      const { updatedCount, nextVersion } = await syncDailyExamStatuses(
+        examControls,
+        user.email,
+        user.uid
+      );
+      onExamControlsChange(
+        examControls.map((ex) => ({
+          ...ex,
+          storedStatus: ex.status,
+        }))
+      );
+      if (nextVersion !== null) onCatalogVersionBumped(nextVersion);
+      showToast(
+        `Synced ${updatedCount} exam status(es) to Firestore`,
+        'success',
+        `Updated for today (${getTodayDateString()})`
+      );
+    } catch (err) {
+      showToast('Daily sync failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSyncingDaily(false);
     }
   };
 
@@ -447,14 +617,16 @@ export function ExamsHierarchyView({
   };
 
   const openInlineRoutine = (item: ExamControlItem) => {
+    const cleanDate = normalizeIsoDate(item.runningDate || item.examDate);
     setInlineEditId(item.examId);
     setInlineDraft({
       serialNumber: item.serialNumber,
       subject: item.subject || 'General',
-      examDate: item.examDate,
+      runningDate: cleanDate,
       startTime: item.startTime,
       endTime: item.endTime,
       syllabus: item.syllabus,
+      markArchive: item.status === 'Archive' && (!cleanDate || getTodayDateString() <= cleanDate),
     });
   };
 
@@ -462,28 +634,49 @@ export function ExamsHierarchyView({
     if (!user?.email || !user?.uid) return;
     setBusyId(item.examId);
     try {
+      const cleanDate = normalizeIsoDate(inlineDraft.runningDate);
+      const nextStatus = resolveExamStatusByDate(
+        inlineDraft.markArchive ? 'Archive' : 'Upcoming',
+        cleanDate
+      );
       const updatedInput: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
         examId: item.examId,
         courseId: item.courseId,
         title: item.title,
-        status: item.status,
+        status: nextStatus,
+        runningDate: cleanDate,
+        examDate: cleanDate,
         isPublished: item.isPublished,
         serialNumber: inlineDraft.serialNumber,
         subject: inlineDraft.subject.trim() || 'General',
-        examDate: inlineDraft.examDate,
         startTime: inlineDraft.startTime,
         endTime: inlineDraft.endTime,
         syllabus: inlineDraft.syllabus,
       };
-      const { nextVersion } = await saveExamControl(updatedInput, user.email, user.uid);
+      const { status: savedStatus, runningDate: savedDate, nextVersion } = await saveExamControl(
+        updatedInput,
+        user.email,
+        user.uid
+      );
       onExamControlsChange(
         examControls
-          .map((c) => (c.examId === item.examId ? { ...c, ...updatedInput } : c))
+          .map((c) =>
+            c.examId === item.examId
+              ? {
+                  ...c,
+                  ...updatedInput,
+                  status: savedStatus,
+                  storedStatus: savedStatus,
+                  runningDate: savedDate,
+                  examDate: savedDate,
+                }
+              : c
+          )
           .sort((a, b) => a.courseId.localeCompare(b.courseId) || a.serialNumber - b.serialNumber)
       );
       onCatalogVersionBumped(nextVersion);
       setInlineEditId(null);
-      showToast('Routine updated', 'success', item.title);
+      showToast('RunningDate & routine updated', 'success', `${item.title} (${savedStatus})`);
     } catch (err) {
       showToast('Save failed', 'error', err instanceof Error ? err.message : undefined);
     } finally {
@@ -655,7 +848,13 @@ export function ExamsHierarchyView({
               <span className="font-mono text-xs font-semibold text-slate-500 tabular-nums">
                 #{item.serialNumber}
               </span>
-              <span className="truncate text-sm font-medium text-slate-900">{item.title}</span>
+              <button
+                type="button"
+                onClick={() => setAnalyticsTarget({ kind: 'exam', exam: item })}
+                className="truncate text-left text-sm font-medium text-slate-900 hover:text-indigo-700"
+              >
+                {item.title}
+              </button>
               <StatusBadge tone={examStatusToTone(item.status)} label={item.status} />
               <StatusBadge
                 tone={item.isPublished ? 'published' : 'archive'}
@@ -670,7 +869,7 @@ export function ExamsHierarchyView({
               <span aria-hidden="true">·</span>
               <span className="inline-flex items-center gap-1 font-mono tabular-nums">
                 <Calendar className="h-3 w-3" />
-                {item.examDate || 'No date'}{' '}
+                RunningDate: {item.runningDate || item.examDate || 'Not set'}{' '}
                 {item.startTime && item.endTime ? `(${item.startTime}–${item.endTime})` : ''}
               </span>
             </div>
@@ -691,6 +890,13 @@ export function ExamsHierarchyView({
                     type="button"
                     disabled={isBusy}
                     onClick={() => handleQuickStatus(item, statusOption)}
+                    title={
+                      statusOption === 'Running'
+                        ? 'Set RunningDate to today & mark Running'
+                        : statusOption === 'Upcoming'
+                          ? 'Requires a future RunningDate (after today)'
+                          : 'Manually Archive this exam'
+                    }
                     className={`min-h-[28px] rounded-md px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
                       selected
                         ? 'bg-white text-slate-900 shadow-sm'
@@ -731,9 +937,19 @@ export function ExamsHierarchyView({
 
             <button
               type="button"
+              onClick={() => setAnalyticsTarget({ kind: 'exam', exam: item })}
+              className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap"
+              title="View exam analytics & participants"
+            >
+              <BarChart3 className="h-3 w-3" />
+              Analytics
+            </button>
+
+            <button
+              type="button"
               onClick={() => onOpenExamLeaderboard(item.examId)}
               className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap"
-              title="Open exam leaderboard"
+              title="Open full leaderboard tab"
             >
               <Trophy className="h-3 w-3" />
               Ranks
@@ -789,11 +1005,19 @@ export function ExamsHierarchyView({
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-medium text-slate-600">Exam Date</label>
+                <label className="block text-[11px] font-medium text-slate-600">
+                  RunningDate (YYYY-MM-DD)
+                </label>
                 <input
                   type="date"
-                  value={inlineDraft.examDate}
-                  onChange={(e) => setInlineDraft((d) => ({ ...d, examDate: e.target.value }))}
+                  value={inlineDraft.runningDate}
+                  onChange={(e) =>
+                    setInlineDraft((d) => ({
+                      ...d,
+                      runningDate: e.target.value,
+                      markArchive: false,
+                    }))
+                  }
                   className="mt-1 min-h-[34px] w-full rounded-md border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs text-slate-900"
                 />
               </div>
@@ -827,23 +1051,48 @@ export function ExamsHierarchyView({
               />
             </div>
 
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setInlineEditId(null)}
-                className="min-h-[32px] rounded-md border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={() => handleSaveInlineRoutine(item)}
-                className="inline-flex min-h-[32px] items-center gap-1 rounded-md bg-indigo-600 px-3 py-1 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
-              >
-                <Check className="h-3.5 w-3.5" />
-                Save Routine
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
+                <span>
+                  Auto status for today ({getTodayDateString()}):{' '}
+                  <strong className="text-slate-900">
+                    {resolveExamStatusByDate(
+                      inlineDraft.markArchive ? 'Archive' : 'Upcoming',
+                      inlineDraft.runningDate
+                    )}
+                  </strong>
+                </span>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={inlineDraft.markArchive}
+                    onChange={(e) =>
+                      setInlineDraft((d) => ({ ...d, markArchive: e.target.checked }))
+                    }
+                    className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600"
+                  />
+                  Manual Archive
+                </label>
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setInlineEditId(null)}
+                  className="min-h-[32px] rounded-md border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => handleSaveInlineRoutine(item)}
+                  className="inline-flex min-h-[32px] items-center gap-1 rounded-md bg-indigo-600 px-3 py-1 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  Save Routine
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -889,6 +1138,38 @@ export function ExamsHierarchyView({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              onClick={() => {
+                downloadExamMultiSheetTemplate();
+                showToast('Exam workbook template downloaded', 'success', 'Memorizer_Exam_Workbook_Template.xlsx');
+              }}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Template .xlsx
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                downloadExamSingleSheetCsvTemplate();
+                showToast('Exam CSV template downloaded', 'success', 'Memorizer_Exam_SingleSheet_Template.csv');
+              }}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Template .csv
+            </button>
+            {onOpenTemplatesGuide && (
+              <button
+                type="button"
+                onClick={() => onOpenTemplatesGuide('exam')}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                Guide
+              </button>
+            )}
+            <button
+              type="button"
               onClick={openImportModal}
               className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100 whitespace-nowrap"
             >
@@ -914,6 +1195,29 @@ export function ExamsHierarchyView({
           </div>
         </div>
       </div>
+
+      {/* Daily Status Rollover Sync Banner */}
+      {staleStatusCount > 0 && (
+        <div className="flex flex-col gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <p className="text-xs font-semibold text-amber-950">
+              {staleStatusCount} exam(s) rolled over for today ({getTodayDateString()})
+            </p>
+            <p className="mt-0.5 text-xs text-amber-900">
+              Their auto-calculated status changed based on RunningDate. Sync to Firestore so the Android app reflects today&apos;s status immediately.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={syncingDaily}
+            onClick={handleSyncDailyStatuses}
+            className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3.5 py-1.5 text-xs font-medium text-amber-950 hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap"
+          >
+            <Check className="h-3.5 w-3.5" />
+            {syncingDaily ? 'Syncing...' : `Sync Today's Statuses (${staleStatusCount})`}
+          </button>
+        </div>
+      )}
 
       {/* Grouped Hierarchy: Course (Group) -> Subject (Subgroup) -> Exam (Serial) */}
       {loading ? (
@@ -989,9 +1293,13 @@ export function ExamsHierarchyView({
 
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="truncate font-display text-base font-semibold text-slate-900">
+                        <button
+                          type="button"
+                          onClick={() => setAnalyticsTarget({ kind: 'course', course })}
+                          className="truncate text-left font-display text-base font-semibold text-slate-900 hover:text-indigo-700"
+                        >
                           {course.title}
-                        </h3>
+                        </button>
                         <StatusBadge
                           tone={course.isPublished ? 'published' : 'archive'}
                           label={course.isPublished ? 'Active' : 'Inactive'}
@@ -1008,16 +1316,43 @@ export function ExamsHierarchyView({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setAnalyticsTarget({ kind: 'course', course })}
+                      className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap"
+                    >
+                      <BarChart3 className="h-3 w-3" />
+                      Analytics
+                    </button>
+
                     {safeSource && (
-                      <a
-                        href={course.sourceUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-                      >
-                        Sheet
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
+                      <>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(course.sourceUrl);
+                              showToast('Sheet URL copied', 'success');
+                            } catch {
+                              showToast('Copy failed', 'error');
+                            }
+                          }}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 hover:border-indigo-300 hover:text-indigo-700"
+                          title="Copy Sheet URL"
+                          aria-label={`Copy URL for ${course.title}`}
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                        </button>
+                        <a
+                          href={course.sourceUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                        >
+                          Sheet
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      </>
                     )}
 
                     <button
@@ -1594,25 +1929,45 @@ export function ExamsHierarchyView({
                   <label className="block text-xs font-medium text-slate-700">Status</label>
                   <select
                     value={controlForm.status}
-                    onChange={(e) =>
-                      setControlForm({ ...controlForm, status: e.target.value as ExamStatus })
-                    }
+                    onChange={(e) => {
+                      const chosen = e.target.value as ExamStatus;
+                      if (chosen === 'Archive') {
+                        setControlForm({ ...controlForm, status: 'Archive' });
+                      } else {
+                        const autoFromDate = resolveExamStatusByDate(chosen, controlForm.runningDate);
+                        setControlForm({ ...controlForm, status: autoFromDate });
+                      }
+                    }}
                     className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900"
                   >
-                    <option value="Running">Running</option>
-                    <option value="Upcoming">Upcoming</option>
-                    <option value="Archive">Archive</option>
+                    <option value="Running">Running (by date)</option>
+                    <option value="Upcoming">Upcoming (by date)</option>
+                    <option value="Archive">Archive (manual / past)</option>
                   </select>
                 </div>
               </div>
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700">Exam Date</label>
+                  <label className="block text-xs font-medium text-slate-700">
+                    RunningDate (YYYY-MM-DD)
+                  </label>
                   <input
                     type="date"
-                    value={controlForm.examDate}
-                    onChange={(e) => setControlForm({ ...controlForm, examDate: e.target.value })}
+                    value={controlForm.runningDate}
+                    onChange={(e) => {
+                      const nextDate = e.target.value;
+                      const nextStatus = resolveExamStatusByDate(
+                        controlForm.status === 'Archive' ? undefined : controlForm.status,
+                        nextDate
+                      );
+                      setControlForm({
+                        ...controlForm,
+                        runningDate: nextDate,
+                        examDate: nextDate,
+                        status: nextStatus,
+                      });
+                    }}
                     className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs text-slate-900"
                   />
                 </div>
@@ -1635,6 +1990,15 @@ export function ExamsHierarchyView({
                   />
                 </div>
               </div>
+
+              <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+                Today is <span className="font-mono font-semibold text-slate-900">{getTodayDateString()}</span>.
+                Calculated status:{' '}
+                <strong className="text-slate-900">
+                  {resolveExamStatusByDate(controlForm.status, controlForm.runningDate)}
+                </strong>{' '}
+                (Today &lt; RunningDate → Upcoming, Today === RunningDate → Running, Today &gt; RunningDate or manual Archive → Archive).
+              </p>
 
               <div>
                 <label className="block text-xs font-medium text-slate-700">Syllabus</label>
@@ -1688,6 +2052,12 @@ export function ExamsHierarchyView({
         loading={Boolean(deletingCourse && busyId === deletingCourse.courseId)}
         onConfirm={handleConfirmDeleteCourse}
         onCancel={() => setDeletingCourse(null)}
+      />
+
+      <ExamAnalyticsDrawer
+        target={analyticsTarget}
+        users={users}
+        onClose={() => setAnalyticsTarget(null)}
       />
 
       <ConfirmDialog

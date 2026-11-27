@@ -5,6 +5,7 @@ import type {
   ExamCourseCatalogItem,
   ExamStatus,
 } from '../types/memorizer';
+import { normalizeIsoDate, resolveExamStatusByDate } from '../utils/examDate';
 import { sanitizeDocId } from '../utils/firestore';
 
 export class DriveAuthError extends Error {
@@ -177,6 +178,25 @@ export function stripFileExtension(filename: string): string {
   return filename.replace(/\.(xlsx|xls|csv|pdf|docx|doc|txt|html|htm)$/i, '').trim();
 }
 
+export function normalizeCourseKey(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/\.(xlsx|xls|csv|pdf|docx|doc|txt|html|htm)$/i, '')
+    .replace(/[\s/\\_-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+export async function getDriveWorkbookSheetNames(
+  fileIdOrUrl: string,
+  mimeType: string | undefined,
+  accessToken: string
+): Promise<string[]> {
+  const buffer = await downloadDriveWorkbookBuffer(fileIdOrUrl, mimeType, accessToken);
+  const workbook = XLSX.read(buffer, { type: 'array', bookSheets: true });
+  return Array.isArray(workbook.SheetNames) ? workbook.SheetNames : [];
+}
+
 export interface ParsedExamWorkbookResult {
   courses: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'>[];
   exams: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'>[];
@@ -229,12 +249,24 @@ function pickNum(norm: Record<string, unknown>, defaultVal: number, ...keys: str
   return defaultVal;
 }
 
-function normalizeExamStatus(raw: string): ExamStatus {
+function pickRaw(norm: Record<string, unknown>, ...keys: string[]): unknown {
+  for (const key of keys) {
+    const val = norm[key];
+    if (val !== undefined && val !== null && String(val).trim() !== '') {
+      return val;
+    }
+  }
+  return '';
+}
+
+function normalizeExamStatus(raw: string): ExamStatus | undefined {
   const lower = raw.trim().toLowerCase();
+  if (!lower) return undefined;
   if (lower === 'running' || lower === 'live' || lower === 'active') return 'Running';
   if (lower === 'archive' || lower === 'archived' || lower === 'past' || lower === 'completed')
     return 'Archive';
-  return 'Upcoming';
+  if (lower === 'upcoming' || lower === 'scheduled' || lower === 'routine') return 'Upcoming';
+  return undefined;
 }
 
 export function parseExamWorkbookBuffer(
@@ -276,7 +308,7 @@ export function parseExamWorkbookBuffer(
         description: pickStr(n, 'description', 'details', 'desc'),
         sourceUrl: pickStr(n, 'sourceurl', 'url', 'sheeturl', 'link') || fallbackSourceUrl,
         isPublished: pickBool(n, true, 'ispublished', 'published', 'active', 'isactive'),
-        defaultEnrolled: pickBool(n, false, 'defaultenrolled', 'autoenroll'),
+        defaultEnrolled: pickBool(n, false, 'defaultenrolled', 'autoenroll', 'enrolled'),
         sortOrder: pickNum(n, idx + 1, 'sortorder', 'order', 'serial', 'sl'),
       });
     });
@@ -291,17 +323,34 @@ export function parseExamWorkbookBuffer(
       workbook.Sheets[targetExamSheet],
       { defval: '' }
     );
+    const seenExamIds = new Set<string>();
     rawRows.forEach((raw, idx) => {
       const n = normalizeRowKeys(raw);
       const title = pickStr(n, 'title', 'examtitle', 'name', 'examname');
-      const rawExamId = pickStr(n, 'examid', 'id', 'code') || `${title}_${idx + 1}`;
+      const hasQuestionCol = pickStr(n, 'question', 'ques', 'prompt', 'questiontext') !== '';
+      const rawCourseId = pickStr(n, 'courseid', 'course', 'group', 'examcourseid');
+      const courseId = sanitizeDocId(rawCourseId) || courses[0]?.courseId || 'general_exams';
+
+      const explicitExamId = pickStr(n, 'examid', 'code');
+      const rawExamId =
+        explicitExamId ||
+        (hasQuestionCol && title ? `${courseId}_${title}` : pickStr(n, 'id') || `${title}_${idx + 1}`);
       const examId = sanitizeDocId(rawExamId);
       if (!examId && !title) return;
 
-      const rawCourseId = pickStr(n, 'courseid', 'course', 'group', 'examcourseid');
-      const courseId = sanitizeDocId(rawCourseId) || courses[0]?.courseId || 'general_exams';
+      if (hasQuestionCol) {
+        questionCountsByExamId[examId] = (questionCountsByExamId[examId] || 0) + 1;
+      }
+      if (seenExamIds.has(examId)) return;
+      seenExamIds.add(examId);
+
       const subject =
         pickStr(n, 'subject', 'subgroup', 'topic', 'section', 'category') || 'General';
+      const runningDate = normalizeIsoDate(
+        pickRaw(n, 'runningdate', 'examdate', 'date')
+      );
+      const explicitStatus = normalizeExamStatus(pickStr(n, 'status', 'state'));
+      const status = resolveExamStatusByDate(explicitStatus, runningDate);
 
       exams.push({
         examId: examId || `exam_${idx + 1}`,
@@ -309,8 +358,9 @@ export function parseExamWorkbookBuffer(
         title: title || examId,
         subject,
         serialNumber: pickNum(n, idx + 1, 'serialnumber', 'serial', 'sl', 'no', 'order'),
-        status: normalizeExamStatus(pickStr(n, 'status', 'state')),
-        examDate: pickStr(n, 'examdate', 'date'),
+        status,
+        runningDate,
+        examDate: runningDate,
         startTime: pickStr(n, 'starttime', 'start'),
         endTime: pickStr(n, 'endtime', 'end'),
         syllabus: pickStr(n, 'syllabus', 'topics', 'description'),

@@ -8,6 +8,7 @@ import { LeaderboardsView } from './components/views/LeaderboardsView';
 import { OverviewView } from './components/views/OverviewView';
 import { SettingsView } from './components/views/SettingsView';
 import { SourcesView } from './components/views/SourcesView';
+import { TemplatesGuideView, type TemplateGuideTab } from './components/views/TemplatesGuideView';
 import { UsersView } from './components/views/UsersView';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ToastProvider, useToast } from './contexts/ToastContext';
@@ -36,6 +37,7 @@ function DashboardShell() {
   const { showToast } = useToast();
 
   const [activeSection, setActiveSection] = useState<AdminSection>('overview');
+  const [templateTab, setTemplateTab] = useState<TemplateGuideTab>('course');
   const [selectedLeaderboardExamId, setSelectedLeaderboardExamId] = useState<string | null>(
     null
   );
@@ -125,6 +127,11 @@ function DashboardShell() {
     setActiveSection('leaderboards');
   };
 
+  const handleOpenTemplatesGuide = (tab: TemplateGuideTab) => {
+    setTemplateTab(tab);
+    setActiveSection('templates');
+  };
+
   return (
     <AdminLayout
       activeSection={activeSection}
@@ -153,10 +160,12 @@ function DashboardShell() {
           folderUrl={sources.coursesDriveUrl || DEFAULT_CONTENT_SOURCES.coursesDriveUrl}
           loading={loading}
           items={contentCatalog}
+          users={users}
           catalogError={catalogError}
           onItemsChange={setContentCatalog}
           onCatalogVersionBumped={handleCatalogVersionBumped}
           onRetryLoad={() => loadAllData(true)}
+          onOpenTemplatesGuide={handleOpenTemplatesGuide}
         />
       )}
 
@@ -166,10 +175,12 @@ function DashboardShell() {
           examsSourceUrl={sources.examsSourceUrl}
           courses={courses}
           examControls={examControls}
+          users={users}
           onCoursesChange={setCourses}
           onExamControlsChange={setExamControls}
           onCatalogVersionBumped={handleCatalogVersionBumped}
           onOpenExamLeaderboard={handleOpenExamLeaderboard}
+          onOpenTemplatesGuide={handleOpenTemplatesGuide}
         />
       )}
 
@@ -183,10 +194,12 @@ function DashboardShell() {
           folderUrl={sources.booksDriveUrl || DEFAULT_CONTENT_SOURCES.booksDriveUrl}
           loading={loading}
           items={contentCatalog}
+          users={users}
           catalogError={catalogError}
           onItemsChange={setContentCatalog}
           onCatalogVersionBumped={handleCatalogVersionBumped}
           onRetryLoad={() => loadAllData(true)}
+          onOpenTemplatesGuide={handleOpenTemplatesGuide}
         />
       )}
 
@@ -196,10 +209,12 @@ function DashboardShell() {
           folderUrl={sources.questionBankDriveUrl || DEFAULT_CONTENT_SOURCES.questionBankDriveUrl}
           loading={loading}
           items={contentCatalog}
+          users={users}
           catalogError={catalogError}
           onItemsChange={setContentCatalog}
           onCatalogVersionBumped={handleCatalogVersionBumped}
           onRetryLoad={() => loadAllData(true)}
+          onOpenTemplatesGuide={handleOpenTemplatesGuide}
         />
       )}
 
@@ -209,6 +224,7 @@ function DashboardShell() {
           folderUrl={sources.articlesSourceUrl}
           loading={loading}
           items={contentCatalog}
+          users={users}
           catalogError={catalogError}
           onItemsChange={setContentCatalog}
           onCatalogVersionBumped={handleCatalogVersionBumped}
@@ -221,6 +237,15 @@ function DashboardShell() {
           initialExamId={selectedLeaderboardExamId}
           courses={courses}
           examControls={examControls}
+        />
+      )}
+
+      {activeSection === 'templates' && (
+        <TemplatesGuideView
+          sources={sources}
+          activeTab={templateTab}
+          onTabChange={setTemplateTab}
+          onNavigate={setActiveSection}
         />
       )}
 

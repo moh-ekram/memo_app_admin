@@ -60,9 +60,9 @@ export function OverviewView({
   const activeAdmins = users.filter((u) => u.isAdmin || u.role === 'admin').length;
   const suspendedUsers = users.filter((u) => u.isSuspended).length;
 
-  const courseItems = contentCatalog.filter((c) => c.type === 'course');
-  const bookItems = contentCatalog.filter((c) => c.type === 'book');
-  const qbItems = contentCatalog.filter((c) => c.type === 'qb');
+  const courseItems = contentCatalog.filter((c) => c.type === 'course' && !c.isDeleted);
+  const bookItems = contentCatalog.filter((c) => c.type === 'book' && !c.isDeleted);
+  const qbItems = contentCatalog.filter((c) => c.type === 'qb' && !c.isDeleted);
 
   const sourceEntries = [
     { key: 'coursesDriveUrl', label: 'Courses Folder', url: sources.coursesDriveUrl },
@@ -337,7 +337,7 @@ export function OverviewView({
                       #{exam.serialNumber} {exam.title}
                     </p>
                     <p className="mt-0.5 truncate text-xs text-slate-500">
-                      {exam.courseId || 'Unassigned'} · {exam.subject} · {exam.examDate || 'No date'}
+                      {exam.courseId || 'Unassigned'} · {exam.subject} · {exam.runningDate || exam.examDate || 'No date'}
                     </p>
                   </div>
                   <StatusBadge tone={examStatusToTone(exam.status)} label={exam.status} />

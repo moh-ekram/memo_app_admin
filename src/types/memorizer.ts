@@ -33,12 +33,29 @@ export interface ExamEnrollment {
 
 export interface ExamAttempt {
   id: string;
+  examId?: string;
+  examCourseId?: string;
   examTitle: string;
   obtainedMarks: number;
   totalMarks: number;
   passed: boolean;
   isRunningAttempt: boolean;
   attemptedAt?: FirestoreDateValue;
+}
+
+export interface UserCourseProgress {
+  id: string;
+  title: string;
+  createdAt?: FirestoreDateValue;
+  updatedAt?: FirestoreDateValue;
+}
+
+export interface UserBookProgress {
+  id: string;
+  title: string;
+  lastReadPage: number;
+  totalPages: number;
+  updatedAt?: FirestoreDateValue;
 }
 
 export type ContentCatalogType = 'course' | 'qb' | 'book' | 'article';
@@ -51,9 +68,93 @@ export interface ContentCatalogItem {
   category: string;
   sourceUrl: string;
   isPublished: boolean;
+  isDeleted?: boolean;
+  driveFileId?: string;
+  sheetName?: string;
+  courseKey?: string;
+  splitBySheet?: boolean;
   sortOrder: number;
   updatedBy?: string;
   updatedAt?: FirestoreDateValue;
+}
+
+export interface CourseEnrolledUserStat {
+  uid: string;
+  displayName: string;
+  email: string;
+  enrolledAt: FirestoreDateValue;
+  knowCount: number;
+  totalWords: number;
+  learningPercent: number;
+}
+
+export interface CourseAnalyticsResult {
+  totalEnrolled: number;
+  avgLearningPercent: number;
+  totalWordsTracked: number;
+  totalWordsKnown: number;
+  users: CourseEnrolledUserStat[];
+}
+
+export interface BookReaderStat {
+  uid: string;
+  displayName: string;
+  email: string;
+  lastReadPage: number;
+  totalPages: number;
+  progressPercent: number;
+  updatedAt: FirestoreDateValue;
+}
+
+export interface BookAnalyticsResult {
+  totalReaders: number;
+  avgProgressPercent: number;
+  users: BookReaderStat[];
+}
+
+export interface QbPractitionerStat {
+  uid: string;
+  displayName: string;
+  email: string;
+  answeredCount: number;
+  correctCount: number;
+  accuracyPercent: number;
+  updatedAt: FirestoreDateValue;
+}
+
+export interface QbAnalyticsResult {
+  totalPracticedUsers: number;
+  totalQuestionsAnswered: number;
+  avgAccuracyPercent: number;
+  users: QbPractitionerStat[];
+}
+
+export interface ExamEnrolledUserStat {
+  uid: string;
+  displayName: string;
+  email: string;
+  enrolledAt: FirestoreDateValue;
+}
+
+export interface ExamParticipantStat {
+  uid: string;
+  displayName: string;
+  email: string;
+  examTitle: string;
+  obtainedMarks: number;
+  totalMarks: number;
+  scorePercent: number;
+  passed: boolean;
+  attemptedAt: FirestoreDateValue;
+}
+
+export interface ExamAnalyticsResult {
+  enrolledCount: number;
+  participatedCount: number;
+  avgScorePercent: number;
+  passRatePercent: number;
+  enrolledUsers: ExamEnrolledUserStat[];
+  participants: ExamParticipantStat[];
 }
 
 export interface ExamCourseCatalogItem {
@@ -76,7 +177,9 @@ export interface ExamControlItem {
   subject: string;
   serialNumber: number;
   status: ExamStatus;
-  examDate: string; // YYYY-MM-DD
+  storedStatus?: ExamStatus;
+  runningDate: string; // YYYY-MM-DD (primary date field synced to Firestore & Android)
+  examDate: string; // YYYY-MM-DD (kept in sync with runningDate for compatibility)
   startTime: string; // HH:mm
   endTime: string; // HH:mm
   syllabus: string;
@@ -187,5 +290,6 @@ export type AdminSection =
   | 'qb_catalog'
   | 'articles_catalog'
   | 'leaderboards'
+  | 'templates'
   | 'sources'
   | 'settings';
