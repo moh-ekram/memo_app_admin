@@ -7,6 +7,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FileSpreadsheet,
   HardDrive,
   Layers,
   Pencil,
@@ -22,6 +23,8 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import {
   DriveAuthError,
+  extractDriveFileId,
+  extractDriveFolderId,
   getDriveWorkbookSheetNames,
   isBookDocument,
   isCourseOrQbSpreadsheet,
@@ -32,13 +35,11 @@ import {
   batchToggleCatalogPublished,
   deduplicateCatalogItems,
   deleteContentCatalogItem,
-  FALLBACK_COURSE_FILENAMES,
-  FALLBACK_QB_FILENAMES,
   getCatalogDuplicateIds,
   mergeCourseSheetsIntoWholeFile,
+  removeBrokenFolderCatalogItems,
   restoreContentCatalogItem,
   saveContentCatalogItem,
-  seedFallbackCatalogItems,
   splitCourseFileIntoSheets,
   syncDriveFilesToCatalog,
   toggleContentCatalogPublished,
@@ -48,9 +49,26 @@ import {
   downloadCourseTemplate,
   downloadQbTemplate,
 } from '../../services/templateGenerator';
-import type { ContentCatalogItem, ContentCatalogType, UserProfile } from '../../types/memorizer';
+import type {
+  ContentCatalogItem,
+  ContentCatalogType,
+  DriveFileItem,
+  UserProfile,
+} from '../../types/memorizer';
+import {
+  EXCEL_TABLE,
+  EXCEL_TABLE_WRAPPER,
+  EXCEL_TBODY,
+  EXCEL_TD,
+  EXCEL_TD_INDEX,
+  EXCEL_TH,
+  EXCEL_TH_INDEX,
+  EXCEL_THEAD_ROW,
+  EXCEL_TR,
+} from '../../utils/excelStyles';
 import { isSafeHttpUrl, sanitizeDocId } from '../../utils/firestore';
 import { ConfirmDialog } from '../ConfirmDialog';
+import { ExcelSheetPreviewModal } from '../ExcelSheetPreviewModal';
 import { StatusBadge } from '../StatusBadge';
 import { CatalogItemAnalyticsDrawer } from './AnalyticsDrawers';
 
@@ -62,7 +80,6 @@ interface DriveCatalogConfig {
   addLabel: string;
   emptyDescription: string;
   supportsDriveScan: boolean;
-  fallbackFilenames?: string[];
   suggestedCategories: string[];
 }
 
@@ -70,19 +87,16 @@ const CONFIG_BY_TYPE: Record<ContentCatalogType, DriveCatalogConfig> = {
   course: {
     heading: 'Courses',
     singular: 'Course',
-    addLabel: '+ Add Extra Course Link',
-    emptyDescription:
-      'Scan your Google Drive Courses folder or seed the default course spreadsheets.',
+    addLabel: '+ Add Course Link',
+    emptyDescription: 'No courses found.',
     supportsDriveScan: true,
-    fallbackFilenames: FALLBACK_COURSE_FILENAMES,
     suggestedCategories: ['BCS', 'Bank', 'GRE', 'IELTS', 'SSC', 'Bangla', 'Vocabulary'],
   },
   book: {
     heading: 'Books',
     singular: 'Book',
     addLabel: '+ Add Book URL',
-    emptyDescription:
-      'Scan your Google Drive Books folder (.pdf, .docx, .txt, .html, Google Docs) or add a manual book URL.',
+    emptyDescription: 'No books found.',
     supportsDriveScan: true,
     suggestedCategories: ['Literature', 'Grammar', 'Guide', 'BCS', 'English', 'Bangla'],
   },
@@ -90,18 +104,15 @@ const CONFIG_BY_TYPE: Record<ContentCatalogType, DriveCatalogConfig> = {
     heading: 'Question Bank',
     singular: 'Q. Bank',
     addLabel: '+ Add Q.Bank Link',
-    emptyDescription:
-      'Scan your Google Drive Question Bank folder or seed the default question bank files.',
+    emptyDescription: 'No question banks found.',
     supportsDriveScan: true,
-    fallbackFilenames: FALLBACK_QB_FILENAMES,
     suggestedCategories: ['BCS', 'GRE', 'IBA', 'TOEFL', 'Bank', 'General'],
   },
   article: {
     heading: 'Articles',
     singular: 'Article',
     addLabel: '+ Add Article Link',
-    emptyDescription:
-      'Publish Google Docs, Sheets, Drive files, or editorial web URLs for learners.',
+    emptyDescription: 'No articles found.',
     supportsDriveScan: true,
     suggestedCategories: ['Editorial', 'Vocabulary', 'Grammar', 'BCS', 'IELTS'],
   },
@@ -110,6 +121,7 @@ const CONFIG_BY_TYPE: Record<ContentCatalogType, DriveCatalogConfig> = {
 interface DriveCatalogViewProps {
   type: ContentCatalogType;
   folderUrl: string;
+  extraFolderUrls?: string[];
   loading: boolean;
   items: ContentCatalogItem[];
   users: UserProfile[];
@@ -123,6 +135,7 @@ interface DriveCatalogViewProps {
 export function DriveCatalogView({
   type,
   folderUrl,
+  extraFolderUrls,
   loading,
   items,
   users,
@@ -148,6 +161,7 @@ export function DriveCatalogView({
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const [analyticsItem, setAnalyticsItem] = useState<ContentCatalogItem | null>(null);
+  const [previewItem, setPreviewItem] = useState<ContentCatalogItem | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -168,8 +182,7 @@ export function DriveCatalogView({
     sortOrder: 1,
   });
 
-  const autoScannedTypesRef = useRef<Set<string>>(new Set());
-  const autoSeededTypesRef = useRef<Set<string>>(new Set());
+  const autoScannedKeysRef = useRef<Set<string>>(new Set());
   const scanningRef = useRef(false);
 
   const itemsOfType = useMemo(
@@ -186,6 +199,13 @@ export function DriveCatalogView({
   );
 
   const duplicateIds = useMemo(() => getCatalogDuplicateIds(type, items), [type, items]);
+  const brokenFolderItems = useMemo(
+    () =>
+      itemsOfType.filter(
+        (i) => !i.driveFileId && i.sourceUrl.includes('/drive/folders/')
+      ),
+    [itemsOfType]
+  );
 
   const categories = useMemo(() => {
     const set = new Set<string>();
@@ -237,32 +257,57 @@ export function DriveCatalogView({
     setAnalyticsItem(null);
   }, [type]);
 
+  const boundSourceUrls = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          [folderUrl, ...(extraFolderUrls ?? [])].map((u) => u.trim()).filter(Boolean)
+        )
+      ),
+    [folderUrl, extraFolderUrls]
+  );
+
   const handleScanAndSyncDrive = useCallback(
     async (explicitToken?: string, silentIfMissingFolder = false) => {
       if (!user?.email || !user?.uid) return;
       if (scanningRef.current) return;
-      if (!folderUrl.trim()) {
+      if (boundSourceUrls.length === 0) {
         if (!silentIfMissingFolder) {
-          showToast('Drive folder URL not set', 'error', 'Configure it under Drive Sources.');
+          showToast('Drive source URL not set', 'error', 'Set it under Drive Sources.');
         }
         return;
       }
 
       const token = explicitToken ?? driveAccessToken;
-      if (!token) {
-        if (!silentIfMissingFolder) {
-          setDriveScanError(
-            'Google Drive access token is missing. Click "Reconnect Google Drive" to scan files.'
-          );
-        }
-        return;
-      }
-
       scanningRef.current = true;
       setScanningDrive(true);
       setDriveScanError(null);
       try {
-        const rawFiles = await listDriveFolderFiles(folderUrl, token);
+        const filesById = new Map<string, DriveFileItem>();
+
+        for (const sourceUrl of boundSourceUrls) {
+          if (extractDriveFolderId(sourceUrl)) {
+            const folderFiles = await listDriveFolderFiles(sourceUrl, token);
+            folderFiles.forEach((f) => {
+              if (!filesById.has(f.id)) filesById.set(f.id, f);
+            });
+          } else {
+            const fileId = extractDriveFileId(sourceUrl);
+            if (fileId && !filesById.has(fileId)) {
+              const isSheet = sourceUrl.includes('docs.google.com/spreadsheets');
+              filesById.set(fileId, {
+                id: fileId,
+                name: `${meta.singular}_${fileId.slice(0, 6)}`,
+                mimeType: isSheet
+                  ? 'application/vnd.google-apps.spreadsheet'
+                  : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                webViewLink: sourceUrl,
+              });
+            }
+          }
+        }
+
+        const rawFiles = Array.from(filesById.values());
         const filteredFiles =
           type === 'course' || type === 'qb'
             ? rawFiles.filter(isCourseOrQbSpreadsheet)
@@ -279,10 +324,10 @@ export function DriveCatalogView({
         }
 
         showToast(
-          `Scanned ${filteredFiles.length} Drive file(s)`,
+          `Synced ${filteredFiles.length} file(s)`,
           'success',
-          `${addedCount} added, ${updatedUrlCount} updated${
-            skippedDeletedCount > 0 ? `, ${skippedDeletedCount} deleted skipped` : ''
+          `${addedCount} added · ${updatedUrlCount} updated${
+            skippedDeletedCount > 0 ? ` · ${skippedDeletedCount} skipped` : ''
           }`
         );
       } catch (err) {
@@ -304,8 +349,9 @@ export function DriveCatalogView({
     [
       user?.email,
       user?.uid,
-      folderUrl,
+      boundSourceUrls,
       driveAccessToken,
+      meta.singular,
       type,
       items,
       onItemsChange,
@@ -315,88 +361,32 @@ export function DriveCatalogView({
     ]
   );
 
-  // Auto-scan Drive on first load if Drive token is present; otherwise seed fallbacks for Courses/QB if empty
+  // Auto-scan shared Drive source(s) on load
   useEffect(() => {
     if (loading || catalogError) return;
     if (!user?.email || !user?.uid) return;
+    if (boundSourceUrls.length === 0) return;
 
-    if (driveAccessToken && folderUrl.trim() && !autoScannedTypesRef.current.has(type)) {
-      autoScannedTypesRef.current.add(type);
-      void handleScanAndSyncDrive(driveAccessToken, true);
-      return;
-    }
-
-    if (
-      !driveAccessToken &&
-      itemsOfType.length === 0 &&
-      (type === 'course' || type === 'qb') &&
-      meta.fallbackFilenames &&
-      !autoSeededTypesRef.current.has(type)
-    ) {
-      autoSeededTypesRef.current.add(type);
-      void seedFallbackCatalogItems(
-        type,
-        meta.fallbackFilenames,
-        folderUrl,
-        items,
-        user.email,
-        user.uid
-      )
-        .then((res) => {
-          if (res.seededCount > 0) {
-            onItemsChange(res.mergedItems);
-            if (res.nextVersion !== null) onCatalogVersionBumped(res.nextVersion);
-          }
-        })
-        .catch(() => {
-          // Handled silently if permissions prevent seeding
-        });
-    }
+    const scanKey = `${type}::${boundSourceUrls.join('|')}`;
+    if (autoScannedKeysRef.current.has(scanKey)) return;
+    autoScannedKeysRef.current.add(scanKey);
+    void handleScanAndSyncDrive(driveAccessToken ?? undefined, true);
   }, [
     loading,
     catalogError,
     user?.email,
     user?.uid,
     driveAccessToken,
-    folderUrl,
+    boundSourceUrls,
     type,
-    itemsOfType.length,
-    meta.fallbackFilenames,
-    items,
     handleScanAndSyncDrive,
-    onItemsChange,
-    onCatalogVersionBumped,
   ]);
 
-  const handleSeedFallbackClick = async () => {
-    if (!user?.email || !user?.uid || !meta.fallbackFilenames) return;
-    setBulkBusy(true);
-    try {
-      const res = await seedFallbackCatalogItems(
-        type as 'course' | 'qb',
-        meta.fallbackFilenames,
-        folderUrl,
-        items,
-        user.email,
-        user.uid
-      );
-      onItemsChange(res.mergedItems);
-      if (res.nextVersion !== null) onCatalogVersionBumped(res.nextVersion);
-      showToast(
-        res.seededCount > 0 ? `Seeded ${res.seededCount} default files` : 'All default files already exist',
-        'success'
-      );
-    } catch (err) {
-      showToast('Seeding failed', 'error', err instanceof Error ? err.message : undefined);
-    } finally {
-      setBulkBusy(false);
-    }
-  };
-
   const handleReconnectAndScan = async () => {
-    autoScannedTypesRef.current.add(type);
+    const scanKey = `${type}::${boundSourceUrls.join('|')}`;
+    autoScannedKeysRef.current.add(scanKey);
     const token = await reconnectGoogleDrive();
-    if (token && folderUrl.trim()) {
+    if (token && boundSourceUrls.length > 0) {
       await handleScanAndSyncDrive(token, false);
     }
   };
@@ -417,6 +407,30 @@ export function DriveCatalogView({
         `Removed ${removedCount} duplicate entry(s)`,
         'success',
         'Kept Drive-linked records and bumped catalogVersion.'
+      );
+    } catch (err) {
+      showToast('Cleanup failed', 'error', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleRemoveBrokenFolderItems = async () => {
+    if (!user?.uid || brokenFolderItems.length === 0) return;
+    setBulkBusy(true);
+    try {
+      const { mergedItems, removedCount, nextVersion } = await removeBrokenFolderCatalogItems(
+        type,
+        items,
+        user.uid
+      );
+      onItemsChange(mergedItems);
+      if (nextVersion !== null) onCatalogVersionBumped(nextVersion);
+      setSelectedIds(new Set());
+      showToast(
+        `Removed ${removedCount} broken folder record(s)`,
+        'success',
+        'Cleaned legacy folder-only entries that cannot be downloaded by the Android app.'
       );
     } catch (err) {
       showToast('Cleanup failed', 'error', err instanceof Error ? err.message : undefined);
@@ -549,15 +563,13 @@ export function DriveCatalogView({
       return;
     }
 
-    let token = driveAccessToken;
-    if (!token) {
-      token = await reconnectGoogleDrive();
-      if (!token) return;
-    }
-
     setBusyId(item.id);
     try {
-      const sheetNames = await getDriveWorkbookSheetNames(item.driveFileId, undefined, token);
+      const sheetNames = await getDriveWorkbookSheetNames(
+        item.driveFileId,
+        undefined,
+        driveAccessToken
+      );
       if (sheetNames.length === 0) {
         showToast('No sheets detected', 'info');
         return;
@@ -654,6 +666,7 @@ export function DriveCatalogView({
       isPublished: item.isPublished,
       isDeleted: Boolean(item.isDeleted),
       driveFileId: item.driveFileId,
+      fileName: item.fileName,
       sheetName: item.sheetName || '',
       courseKey: item.courseKey || normalizeCourseKey(item.title),
       splitBySheet: item.splitBySheet,
@@ -769,57 +782,50 @@ export function DriveCatalogView({
       )}
 
       {/* Drive Sync Header Card */}
-      <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 lg:flex-row lg:items-center lg:justify-between">
+      <div className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white px-4 py-3.5 lg:flex-row lg:items-center lg:justify-between">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="font-display text-base font-semibold text-slate-900">
-              {meta.heading} Directory
+            <h2 className="font-display text-sm font-semibold text-slate-900">
+              {meta.heading}
             </h2>
             <span className="font-mono text-xs text-slate-500 tabular-nums">
               {counts.active} active · {counts.inactive} inactive
             </span>
+            {boundSourceUrls.length > 1 && (
+              <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 tabular-nums">
+                {boundSourceUrls.length} sources
+              </span>
+            )}
           </div>
-          <p className="mt-0.5 truncate font-mono text-[11px] text-slate-500">
-            Drive source: {folderUrl || 'Not configured in appConfig/sources'}
+          <p className="mt-0.5 truncate font-mono text-[11px] text-slate-400">
+            {folderUrl || boundSourceUrls[0] || 'No source URL set'}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           {meta.supportsDriveScan && (
             <>
-              {!driveAccessToken ? (
+              <button
+                type="button"
+                onClick={() => handleScanAndSyncDrive(undefined, false)}
+                disabled={scanningDrive || boundSourceUrls.length === 0}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-700 transition-colors hover:bg-indigo-100 disabled:opacity-60 whitespace-nowrap"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${scanningDrive ? 'animate-spin' : ''}`} />
+                {scanningDrive ? 'Syncing...' : 'Sync Drive'}
+              </button>
+              {!driveAccessToken && (
                 <button
                   type="button"
                   onClick={handleReconnectAndScan}
                   disabled={reconnectingDrive || scanningDrive}
-                  className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-60 whitespace-nowrap"
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap"
                 >
-                  <HardDrive className="h-4 w-4" />
-                  {reconnectingDrive ? 'Connecting...' : 'Reconnect Google Drive'}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => handleScanAndSyncDrive(undefined, false)}
-                  disabled={scanningDrive || !folderUrl.trim()}
-                  className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-medium text-indigo-700 transition-colors hover:bg-indigo-100 disabled:opacity-60 whitespace-nowrap"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${scanningDrive ? 'animate-spin' : ''}`} />
-                  {scanningDrive ? 'Scanning Drive...' : 'Scan & Sync from Drive'}
+                  <HardDrive className="h-3.5 w-3.5" />
+                  {reconnectingDrive ? 'Connecting...' : 'OAuth Drive'}
                 </button>
               )}
             </>
-          )}
-
-          {meta.fallbackFilenames && (
-            <button
-              type="button"
-              disabled={bulkBusy}
-              onClick={handleSeedFallbackClick}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
-            >
-              Seed Known Files
-            </button>
           )}
 
           {type !== 'article' && (
@@ -827,16 +833,16 @@ export function DriveCatalogView({
               <button
                 type="button"
                 onClick={handleQuickDownloadTemplate}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap"
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap"
               >
                 <Download className="h-3.5 w-3.5" />
-                Download Template
+                Template
               </button>
               {onOpenTemplatesGuide && (
                 <button
                   type="button"
                   onClick={() => onOpenTemplatesGuide(type)}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                 >
                   <BookOpen className="h-3.5 w-3.5" />
                   Guide
@@ -848,30 +854,43 @@ export function DriveCatalogView({
           <button
             type="button"
             onClick={openAddModal}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-indigo-700 whitespace-nowrap"
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-indigo-700 whitespace-nowrap"
           >
-            <Plus className="h-4 w-4" />
+            <Plus className="h-3.5 w-3.5" />
             {meta.addLabel.replace(/^\+\s*/, '')}
           </button>
         </div>
       </div>
 
+      {/* Broken Folder-URL Cleanup Banner */}
+      {brokenFolderItems.length > 0 && (
+        <div className="flex flex-col gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-xs font-medium text-red-900">
+            {brokenFolderItems.length} broken folder-URL entry(s)
+          </p>
+          <button
+            type="button"
+            disabled={bulkBusy}
+            onClick={handleRemoveBrokenFolderItems}
+            className="inline-flex min-h-[32px] shrink-0 items-center gap-1.5 rounded-md border border-red-300 bg-white px-3 py-1 text-xs font-medium text-red-900 hover:bg-red-100 disabled:opacity-50 whitespace-nowrap"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            Clean ({brokenFolderItems.length})
+          </button>
+        </div>
+      )}
+
       {/* Duplicate Records Cleanup Banner */}
       {duplicateIds.size > 0 && (
-        <div className="flex flex-col gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0">
-            <p className="text-xs font-semibold text-amber-950">
-              {duplicateIds.size} duplicate {meta.singular.toLowerCase()} entry(s) detected
-            </p>
-            <p className="mt-0.5 text-xs text-amber-900">
-              Fallback-seeded entries and Drive-scanned entries share the same title. Clean up to keep only the Drive-linked records.
-            </p>
-          </div>
+        <div className="flex flex-col gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-xs font-medium text-amber-900">
+            {duplicateIds.size} duplicate entry(s)
+          </p>
           <button
             type="button"
             disabled={bulkBusy}
             onClick={handleRemoveDuplicates}
-            className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3.5 py-1.5 text-xs font-medium text-amber-950 hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap"
+            className="inline-flex min-h-[32px] shrink-0 items-center gap-1.5 rounded-md border border-amber-300 bg-white px-3 py-1 text-xs font-medium text-amber-950 hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap"
           >
             <Trash2 className="h-3.5 w-3.5" />
             Remove Duplicates ({duplicateIds.size})
@@ -976,27 +995,22 @@ export function DriveCatalogView({
         </div>
       </div>
 
-      {/* Items Table */}
-      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+      {/* Excel-Style Catalog Table */}
+      <div className={EXCEL_TABLE_WRAPPER}>
         {loading ? (
-          <div className="space-y-3 p-5">
+          <div className="space-y-2.5 p-4">
             {Array.from({ length: 6 }).map((_, i) => (
-              <div key={i} className="h-10 animate-pulse rounded-lg bg-slate-100" />
+              <div key={i} className="h-9 animate-pulse rounded bg-slate-100" />
             ))}
           </div>
         ) : filteredItems.length === 0 ? (
-          <div className="p-12 text-center">
-            <p className="text-sm font-medium text-slate-800">
-              No {meta.heading.toLowerCase()} match your filter
-            </p>
-            <p className="mt-1 text-xs text-slate-500">{meta.emptyDescription}</p>
-          </div>
+          <div className="p-10 text-center text-xs text-slate-500">{meta.emptyDescription}</div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-sm">
+            <table className={EXCEL_TABLE}>
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/80 text-xs font-medium text-slate-500">
-                  <th className="w-10 px-4 py-3">
+                <tr className={EXCEL_THEAD_ROW}>
+                  <th className="w-10 bg-slate-200/70 px-3 py-2 text-center">
                     <button
                       type="button"
                       onClick={toggleSelectAllVisible}
@@ -1010,15 +1024,15 @@ export function DriveCatalogView({
                       )}
                     </button>
                   </th>
-                  <th className="w-14 px-2 py-3 text-right">#</th>
-                  <th className="px-4 py-3">Title &amp; File</th>
-                  <th className="px-4 py-3">Category / Group</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3 text-right">Drive / Actions</th>
+                  <th className={EXCEL_TH_INDEX}>#</th>
+                  <th className={EXCEL_TH}>Title &amp; File</th>
+                  <th className={EXCEL_TH}>Category</th>
+                  <th className={EXCEL_TH}>Status</th>
+                  <th className={`${EXCEL_TH} text-right`}>Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filteredItems.map((item) => {
+              <tbody className={EXCEL_TBODY}>
+                {filteredItems.map((item, idx) => {
                   const selected = selectedIds.has(item.id);
                   const isBusy = busyId === item.id;
                   const validUrl = item.sourceUrl.trim() && isSafeHttpUrl(item.sourceUrl);
@@ -1026,11 +1040,9 @@ export function DriveCatalogView({
                   return (
                     <tr
                       key={item.id}
-                      className={`transition-colors ${
-                        selected ? 'bg-indigo-50/40' : 'hover:bg-slate-50/70'
-                      }`}
+                      className={`${EXCEL_TR} ${selected ? '!bg-indigo-50/60' : ''}`}
                     >
-                      <td className="px-4 py-3">
+                      <td className="bg-slate-100/60 px-3 py-2 text-center">
                         <button
                           type="button"
                           onClick={() => toggleSelectRow(item.id)}
@@ -1044,10 +1056,8 @@ export function DriveCatalogView({
                           )}
                         </button>
                       </td>
-                      <td className="px-2 py-3 text-right font-mono text-xs text-slate-500 tabular-nums">
-                        {item.sortOrder}
-                      </td>
-                      <td className="px-4 py-3">
+                      <td className={EXCEL_TD_INDEX}>{item.sortOrder || idx + 1}</td>
+                      <td className={EXCEL_TD}>
                         <button
                           type="button"
                           onClick={() => setAnalyticsItem(item)}
@@ -1058,14 +1068,14 @@ export function DriveCatalogView({
                           </p>
                           <p className="truncate font-mono text-[11px] text-slate-500">
                             {item.subtitle || item.id}
-                            {item.sheetName ? ` · Sheet: ${item.sheetName}` : ''}
+                            {item.sheetName ? ` · ${item.sheetName}` : ''}
                           </p>
                         </button>
                       </td>
-                      <td className="px-4 py-3 text-xs font-medium text-slate-700">
+                      <td className={`${EXCEL_TD} font-medium text-slate-700 whitespace-nowrap`}>
                         {item.category || 'General'}
                       </td>
-                      <td className="px-4 py-3">
+                      <td className={`${EXCEL_TD} whitespace-nowrap`}>
                         <StatusBadge
                           tone={
                             item.isDeleted
@@ -1083,7 +1093,7 @@ export function DriveCatalogView({
                           }
                         />
                       </td>
-                      <td className="px-4 py-3">
+                      <td className={EXCEL_TD}>
                         <div className="flex items-center justify-end gap-1.5">
                           <button
                             type="button"
@@ -1113,6 +1123,18 @@ export function DriveCatalogView({
                             >
                               <Layers className="h-3.5 w-3.5" />
                               {item.splitBySheet || item.sheetName ? 'Per-Sheet' : 'Split Sheets'}
+                            </button>
+                          )}
+
+                          {type !== 'article' && validUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewItem(item)}
+                              className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100 whitespace-nowrap"
+                              title="Preview parsed spreadsheet rows in Excel table view"
+                            >
+                              <FileSpreadsheet className="h-3.5 w-3.5" />
+                              Preview Table
                             </button>
                           )}
 
@@ -1367,6 +1389,11 @@ export function DriveCatalogView({
         item={analyticsItem}
         users={users}
         onClose={() => setAnalyticsItem(null)}
+      />
+
+      <ExcelSheetPreviewModal
+        target={previewItem}
+        onClose={() => setPreviewItem(null)}
       />
 
       <ConfirmDialog

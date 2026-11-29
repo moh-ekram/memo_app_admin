@@ -19,6 +19,9 @@ import {
   fetchExamControls,
   fetchExamCourseCatalog,
   fetchGlobalConfig,
+  getCategorySourceUrls,
+  readCachedContentSources,
+  writeCachedContentSources,
 } from './services/memorizerService';
 import {
   DEFAULT_CONTENT_SOURCES,
@@ -49,15 +52,21 @@ function DashboardShell() {
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [courses, setCourses] = useState<ExamCourseCatalogItem[]>([]);
   const [examControls, setExamControls] = useState<ExamControlItem[]>([]);
-  const [sources, setSources] = useState<ContentSourcesConfig>(DEFAULT_CONTENT_SOURCES);
+  const [sources, setSources] = useState<ContentSourcesConfig>(
+    () => readCachedContentSources() ?? DEFAULT_CONTENT_SOURCES
+  );
   const [globalConfig, setGlobalConfig] = useState<GlobalAppConfig>(DEFAULT_GLOBAL_CONFIG);
 
   const handleCatalogVersionBumped = useCallback((nextVersion: number | null) => {
-    setSources((prev) => ({
-      ...prev,
-      existsInFirestore: true,
-      catalogVersion: nextVersion ?? prev.catalogVersion + 1,
-    }));
+    setSources((prev) => {
+      const next = {
+        ...prev,
+        existsInFirestore: true,
+        catalogVersion: nextVersion ?? prev.catalogVersion + 1,
+      };
+      writeCachedContentSources(next);
+      return next;
+    });
   }, []);
 
   const loadAllData = useCallback(
@@ -132,6 +141,12 @@ function DashboardShell() {
     setActiveSection('templates');
   };
 
+  const courseSourceUrls = getCategorySourceUrls(sources, 'course');
+  const bookSourceUrls = getCategorySourceUrls(sources, 'book');
+  const qbSourceUrls = getCategorySourceUrls(sources, 'qb');
+  const articleSourceUrls = getCategorySourceUrls(sources, 'article');
+  const examSourceUrls = getCategorySourceUrls(sources, 'exam');
+
   return (
     <AdminLayout
       activeSection={activeSection}
@@ -158,6 +173,7 @@ function DashboardShell() {
         <DriveCatalogView
           type="course"
           folderUrl={sources.coursesDriveUrl || DEFAULT_CONTENT_SOURCES.coursesDriveUrl}
+          extraFolderUrls={courseSourceUrls.slice(1)}
           loading={loading}
           items={contentCatalog}
           users={users}
@@ -173,6 +189,7 @@ function DashboardShell() {
         <ExamsHierarchyView
           loading={loading}
           examsSourceUrl={sources.examsSourceUrl}
+          extraExamUrls={examSourceUrls.slice(1)}
           courses={courses}
           examControls={examControls}
           users={users}
@@ -192,6 +209,7 @@ function DashboardShell() {
         <DriveCatalogView
           type="book"
           folderUrl={sources.booksDriveUrl || DEFAULT_CONTENT_SOURCES.booksDriveUrl}
+          extraFolderUrls={bookSourceUrls.slice(1)}
           loading={loading}
           items={contentCatalog}
           users={users}
@@ -207,6 +225,7 @@ function DashboardShell() {
         <DriveCatalogView
           type="qb"
           folderUrl={sources.questionBankDriveUrl || DEFAULT_CONTENT_SOURCES.questionBankDriveUrl}
+          extraFolderUrls={qbSourceUrls.slice(1)}
           loading={loading}
           items={contentCatalog}
           users={users}
@@ -222,6 +241,7 @@ function DashboardShell() {
         <DriveCatalogView
           type="article"
           folderUrl={sources.articlesSourceUrl}
+          extraFolderUrls={articleSourceUrls.slice(1)}
           loading={loading}
           items={contentCatalog}
           users={users}

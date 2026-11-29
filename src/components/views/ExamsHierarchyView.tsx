@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   BarChart3,
   BookOpen,
   Calendar,
@@ -13,7 +14,9 @@ import {
   HardDrive,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
+  Smartphone,
   Trash2,
   Trophy,
   Upload,
@@ -25,6 +28,7 @@ import { useToast } from '../../contexts/ToastContext';
 import {
   downloadDriveWorkbookBuffer,
   DriveAuthError,
+  extractDriveFileId,
   extractDriveFolderId,
   isCourseOrQbSpreadsheet,
   listDriveFolderFiles,
@@ -59,14 +63,28 @@ import {
   normalizeIsoDate,
   resolveExamStatusByDate,
 } from '../../utils/examDate';
+import {
+  EXCEL_TABLE,
+  EXCEL_TABLE_WRAPPER,
+  EXCEL_TBODY,
+  EXCEL_TD,
+  EXCEL_TD_INDEX,
+  EXCEL_TH,
+  EXCEL_TH_INDEX,
+  EXCEL_THEAD_ROW,
+  EXCEL_TR,
+} from '../../utils/excelStyles';
 import { isSafeHttpUrl, sanitizeDocId } from '../../utils/firestore';
 import { ConfirmDialog } from '../ConfirmDialog';
+import { ExcelSheetPreviewModal } from '../ExcelSheetPreviewModal';
+import { MobileExamViewModal } from '../MobileExamViewModal';
 import { StatusBadge, examStatusToTone } from '../StatusBadge';
 import { ExamAnalyticsDrawer } from './AnalyticsDrawers';
 
 interface ExamsHierarchyViewProps {
   loading: boolean;
   examsSourceUrl: string;
+  extraExamUrls?: string[];
   courses: ExamCourseCatalogItem[];
   examControls: ExamControlItem[];
   users: UserProfile[];
@@ -99,6 +117,11 @@ const EMPTY_CONTROL_FORM: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'> = {
   examDate: getTodayDateString(),
   startTime: '10:00',
   endTime: '11:00',
+  durationMinutes: 30,
+  marksPerQuestion: 1,
+  negativeMark: 0,
+  sheetName: '',
+  questionCount: 0,
   syllabus: '',
   isPublished: true,
 };
@@ -108,6 +131,7 @@ const SUGGESTED_SUBJECTS = ['English', 'Bangla', 'Math', 'GK', 'Model Test', 'Ge
 export function ExamsHierarchyView({
   loading,
   examsSourceUrl,
+  extraExamUrls,
   courses,
   examControls,
   users,
@@ -126,6 +150,7 @@ export function ExamsHierarchyView({
     | { kind: 'exam'; exam: ExamControlItem }
     | null
   >(null);
+  const [mobileViewCourse, setMobileViewCourse] = useState<ExamCourseCatalogItem | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<ExamStatus | 'all'>('all');
@@ -155,6 +180,10 @@ export function ExamsHierarchyView({
     runningDate: '',
     startTime: '',
     endTime: '',
+    durationMinutes: 30,
+    marksPerQuestion: 1,
+    negativeMark: 0,
+    sheetName: '',
     syllabus: '',
     markArchive: false,
   });
@@ -170,8 +199,31 @@ export function ExamsHierarchyView({
 
   const [busyId, setBusyId] = useState<string | null>(null);
   const [syncingDaily, setSyncingDaily] = useState(false);
+  const [syncingFolderAll, setSyncingFolderAll] = useState(false);
+  const [previewCourse, setPreviewCourse] = useState<ExamCourseCatalogItem | null>(null);
+  const autoScannedFolderRef = useRef<string>('');
+
+  const boundExamUrls = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          [examsSourceUrl, ...(extraExamUrls ?? [])].map((u) => u.trim()).filter(Boolean)
+        )
+      ),
+    [examsSourceUrl, extraExamUrls]
+  );
+
+  useEffect(() => {
+    if (examsSourceUrl.trim()) {
+      setImportSourceUrl((prev) => prev || examsSourceUrl);
+    }
+  }, [examsSourceUrl]);
 
   const courseIdsSet = useMemo(() => new Set(courses.map((c) => c.courseId)), [courses]);
+  const coursesMissingSourceUrl = useMemo(
+    () => courses.filter((c) => !c.sourceUrl.trim()),
+    [courses]
+  );
   const staleStatusCount = useMemo(
     () => examControls.filter((ex) => ex.storedStatus && ex.storedStatus !== ex.status).length,
     [examControls]
@@ -230,6 +282,8 @@ export function ExamsHierarchyView({
       subtitle: c.subtitle,
       description: c.description,
       sourceUrl: c.sourceUrl,
+      driveFileId: c.driveFileId,
+      fileName: c.fileName,
       isPublished: c.isPublished,
       defaultEnrolled: c.defaultEnrolled,
       sortOrder: c.sortOrder,
@@ -388,6 +442,11 @@ export function ExamsHierarchyView({
       examDate: dateVal,
       startTime: item.startTime,
       endTime: item.endTime,
+      durationMinutes: item.durationMinutes ?? 30,
+      marksPerQuestion: item.marksPerQuestion ?? 1,
+      negativeMark: item.negativeMark ?? 0,
+      sheetName: item.sheetName ?? '',
+      questionCount: item.questionCount ?? 0,
       syllabus: item.syllabus,
       isPublished: item.isPublished,
     });
@@ -487,6 +546,11 @@ export function ExamsHierarchyView({
           examDate: today,
           startTime: item.startTime,
           endTime: item.endTime,
+          durationMinutes: item.durationMinutes,
+          marksPerQuestion: item.marksPerQuestion,
+          negativeMark: item.negativeMark,
+          sheetName: item.sheetName,
+          questionCount: item.questionCount,
           syllabus: item.syllabus,
           isPublished: item.isPublished,
         };
@@ -505,7 +569,7 @@ export function ExamsHierarchyView({
           )
         );
         onCatalogVersionBumped(nextVersion);
-        showToast('Exam set to Running', 'success', `RunningDate updated to ${today}`);
+        showToast('Exam set to Running', 'success', `RunningDate: ${today}`);
       } catch (err) {
         showToast('Update failed', 'error', err instanceof Error ? err.message : undefined);
       } finally {
@@ -521,7 +585,7 @@ export function ExamsHierarchyView({
       showToast(
         'Set a future RunningDate',
         'info',
-        `Choose a RunningDate after ${today} for Upcoming status.`
+        `Choose a date after ${today} for Upcoming status.`
       );
       return;
     }
@@ -539,6 +603,11 @@ export function ExamsHierarchyView({
         examDate: currentDate,
         startTime: item.startTime,
         endTime: item.endTime,
+        durationMinutes: item.durationMinutes,
+        marksPerQuestion: item.marksPerQuestion,
+        negativeMark: item.negativeMark,
+        sheetName: item.sheetName,
+        questionCount: item.questionCount,
         syllabus: item.syllabus,
         isPublished: item.isPublished,
       };
@@ -551,7 +620,7 @@ export function ExamsHierarchyView({
         )
       );
       onCatalogVersionBumped(nextVersion);
-      showToast('Exam restored to Upcoming', 'success', `RunningDate: ${currentDate}`);
+      showToast('Exam set to Upcoming', 'success', `RunningDate: ${currentDate}`);
     } catch (err) {
       showToast('Update failed', 'error', err instanceof Error ? err.message : undefined);
     } finally {
@@ -625,6 +694,10 @@ export function ExamsHierarchyView({
       runningDate: cleanDate,
       startTime: item.startTime,
       endTime: item.endTime,
+      durationMinutes: item.durationMinutes ?? 30,
+      marksPerQuestion: item.marksPerQuestion ?? 1,
+      negativeMark: item.negativeMark ?? 0,
+      sheetName: item.sheetName ?? '',
       syllabus: item.syllabus,
       markArchive: item.status === 'Archive' && (!cleanDate || getTodayDateString() <= cleanDate),
     });
@@ -651,6 +724,11 @@ export function ExamsHierarchyView({
         subject: inlineDraft.subject.trim() || 'General',
         startTime: inlineDraft.startTime,
         endTime: inlineDraft.endTime,
+        durationMinutes: Number(inlineDraft.durationMinutes) || 30,
+        marksPerQuestion: Number(inlineDraft.marksPerQuestion) || 1,
+        negativeMark: Number(inlineDraft.negativeMark) || 0,
+        sheetName: inlineDraft.sheetName.trim() || undefined,
+        questionCount: item.questionCount,
         syllabus: inlineDraft.syllabus,
       };
       const { status: savedStatus, runningDate: savedDate, nextVersion } = await saveExamControl(
@@ -676,7 +754,7 @@ export function ExamsHierarchyView({
       );
       onCatalogVersionBumped(nextVersion);
       setInlineEditId(null);
-      showToast('RunningDate & routine updated', 'success', `${item.title} (${savedStatus})`);
+      showToast('Routine saved', 'success', `${item.title} (${savedStatus})`);
     } catch (err) {
       showToast('Save failed', 'error', err instanceof Error ? err.message : undefined);
     } finally {
@@ -701,6 +779,131 @@ export function ExamsHierarchyView({
   };
 
   /* ---- Import / Sync Exams from Drive or Excel ---- */
+  const handleSyncAllFromExamFolder = async (
+    silentIfEmpty = false,
+    onlyNewWorkbooks = false
+  ) => {
+    if (boundExamUrls.length === 0 || !user?.email || !user?.uid) {
+      if (!silentIfEmpty) {
+        showToast('Exam Drive URL not set', 'info', 'Set examsSourceUrl under Drive Sources.');
+      }
+      return;
+    }
+
+    setSyncingFolderAll(true);
+    try {
+      const workbooksMap = new Map<string, { url: string; fileId?: string; fileName?: string }>();
+
+      for (const sourceUrl of boundExamUrls) {
+        if (extractDriveFolderId(sourceUrl)) {
+          const files = await listDriveFolderFiles(sourceUrl, driveAccessToken);
+          const sheets = files.filter(isCourseOrQbSpreadsheet);
+          sheets.forEach((f) => {
+            if (!workbooksMap.has(f.id)) {
+              workbooksMap.set(f.id, {
+                url: f.webViewLink || `https://drive.google.com/file/d/${f.id}/view`,
+                fileId: f.id,
+                fileName: f.name,
+              });
+            }
+          });
+        } else {
+          const fid = extractDriveFileId(sourceUrl) ?? undefined;
+          const key = fid || sourceUrl;
+          if (!workbooksMap.has(key)) {
+            workbooksMap.set(key, { url: sourceUrl, fileId: fid });
+          }
+        }
+      }
+
+      let workbooksToParse = Array.from(workbooksMap.values());
+      if (onlyNewWorkbooks) {
+        workbooksToParse = workbooksToParse.filter(
+          (wb) =>
+            !courses.some(
+              (c) => (wb.fileId && c.driveFileId === wb.fileId) || c.sourceUrl === wb.url
+            )
+        );
+        if (workbooksToParse.length === 0) return;
+      }
+
+      if (workbooksToParse.length === 0) {
+        if (!silentIfEmpty) {
+          showToast('No exam spreadsheets found', 'info');
+        }
+        return;
+      }
+
+      const mergedCoursesMap = new Map(courses.map((c) => [c.courseId, c]));
+      const mergedExamsMap = new Map(examControls.map((ex) => [ex.examId, ex]));
+      const parsedCoursesBatch: Omit<ExamCourseCatalogItem, 'updatedAt' | 'updatedBy'>[] = [];
+      const parsedExamsBatch: Omit<ExamControlItem, 'updatedAt' | 'updatedBy'>[] = [];
+      let lastNextVersion: number | null = null;
+
+      for (const wb of workbooksToParse) {
+        const buffer = await downloadDriveWorkbookBuffer(
+          wb.fileId || wb.url,
+          undefined,
+          driveAccessToken
+        );
+        const parsed = parseExamWorkbookBuffer(buffer, wb.url, wb.fileId, wb.fileName);
+        parsed.courses.forEach((c) => {
+          parsedCoursesBatch.push(c);
+          mergedCoursesMap.set(c.courseId, { ...c, updatedBy: user.email! });
+        });
+        parsed.exams.forEach((ex) => {
+          parsedExamsBatch.push(ex);
+          mergedExamsMap.set(ex.examId, { ...ex, updatedBy: user.email! });
+        });
+      }
+
+      if (parsedCoursesBatch.length > 0 || parsedExamsBatch.length > 0) {
+        lastNextVersion = await importParsedExamWorkbook(
+          parsedCoursesBatch,
+          parsedExamsBatch,
+          user.email,
+          user.uid
+        );
+        onCoursesChange(
+          Array.from(mergedCoursesMap.values()).sort(
+            (a, b) => a.sortOrder - b.sortOrder || a.title.localeCompare(b.title)
+          )
+        );
+        onExamControlsChange(
+          Array.from(mergedExamsMap.values()).sort(
+            (a, b) => a.courseId.localeCompare(b.courseId) || a.serialNumber - b.serialNumber
+          )
+        );
+        onCatalogVersionBumped(lastNextVersion);
+        showToast(
+          `Synced ${workbooksToParse.length} Exam workbook(s)`,
+          'success',
+          `${parsedCoursesBatch.length} course(s) · ${parsedExamsBatch.length} exam(s)`
+        );
+      }
+    } catch (err) {
+      if (err instanceof DriveAuthError) {
+        clearDriveToken();
+      }
+      if (!silentIfEmpty) {
+        showToast('Exam sync failed', 'error', err instanceof Error ? err.message : undefined);
+      }
+    } finally {
+      setSyncingFolderAll(false);
+    }
+  };
+
+  // Auto-sync configured Exam Drive sources for newly added workbooks without overwriting existing overrides
+  useEffect(() => {
+    if (loading || !user?.email || !user?.uid) return;
+    if (boundExamUrls.length === 0) return;
+    const scanKey = boundExamUrls.join('|');
+    if (autoScannedFolderRef.current === scanKey) return;
+    autoScannedFolderRef.current = scanKey;
+    void handleSyncAllFromExamFolder(true, courses.length > 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, boundExamUrls, user?.email, user?.uid, courses.length]);
+
   const openImportModal = () => {
     setImportSourceUrl(examsSourceUrl);
     setDriveFolderFiles([]);
@@ -716,10 +919,6 @@ export function ExamsHierarchyView({
       return;
     }
     const token = explicitToken ?? driveAccessToken;
-    if (!token) {
-      setImportError('Google Drive authorization required. Click "Reconnect Google Drive".');
-      return;
-    }
 
     setScanningImport(true);
     setImportError(null);
@@ -736,8 +935,9 @@ export function ExamsHierarchyView({
           setDriveFolderFiles(workbooks);
         }
       } else {
+        const fileId = extractDriveFileId(url) ?? undefined;
         const buffer = await downloadDriveWorkbookBuffer(url, undefined, token);
-        const parsed = parseExamWorkbookBuffer(buffer, url);
+        const parsed = parseExamWorkbookBuffer(buffer, url, fileId);
         setParsedResult(parsed);
       }
     } catch (err) {
@@ -751,17 +951,15 @@ export function ExamsHierarchyView({
   };
 
   const handleSelectDriveWorkbook = async (file: DriveFileItem) => {
-    if (!driveAccessToken) {
-      setImportError('Google Drive authorization expired. Reconnect Google Drive.');
-      return;
-    }
     setScanningImport(true);
     setImportError(null);
     try {
       const buffer = await downloadDriveWorkbookBuffer(file.id, file.mimeType, driveAccessToken);
       const parsed = parseExamWorkbookBuffer(
         buffer,
-        file.webViewLink || `https://drive.google.com/file/d/${file.id}/view`
+        file.webViewLink || `https://drive.google.com/file/d/${file.id}/view`,
+        file.id,
+        file.name
       );
       setParsedResult(parsed);
     } catch (err) {
@@ -780,7 +978,16 @@ export function ExamsHierarchyView({
     setImportError(null);
     try {
       const buffer = await file.arrayBuffer();
-      const parsed = parseExamWorkbookBuffer(buffer, '');
+      const fallbackUrl =
+        importSourceUrl.trim() && !extractDriveFolderId(importSourceUrl.trim())
+          ? importSourceUrl.trim()
+          : '';
+      const parsed = parseExamWorkbookBuffer(
+        buffer,
+        fallbackUrl,
+        fallbackUrl ? (extractDriveFileId(fallbackUrl) ?? undefined) : undefined,
+        file.name
+      );
       setParsedResult(parsed);
     } catch (err) {
       setImportError(err instanceof Error ? err.message : 'Could not parse Excel/CSV file.');
@@ -833,278 +1040,385 @@ export function ExamsHierarchyView({
     }
   };
 
-  const renderExamRow = (item: ExamControlItem) => {
-    const isBusy = busyId === item.examId;
-    const isEditingInline = inlineEditId === item.examId;
+  const renderExamTable = (list: ExamControlItem[]) => {
+    if (list.length === 0) return null;
 
     return (
-      <div
-        key={item.examId}
-        className="border-t border-slate-100 px-4 py-3 first:border-t-0 hover:bg-slate-50/50"
-      >
-        <div className="flex flex-col justify-between gap-3 xl:flex-row xl:items-center">
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-mono text-xs font-semibold text-slate-500 tabular-nums">
-                #{item.serialNumber}
-              </span>
-              <button
-                type="button"
-                onClick={() => setAnalyticsTarget({ kind: 'exam', exam: item })}
-                className="truncate text-left text-sm font-medium text-slate-900 hover:text-indigo-700"
-              >
-                {item.title}
-              </button>
-              <StatusBadge tone={examStatusToTone(item.status)} label={item.status} />
-              <StatusBadge
-                tone={item.isPublished ? 'published' : 'archive'}
-                label={item.isPublished ? 'Active' : 'Inactive'}
-              />
-            </div>
+      <div className="overflow-x-auto">
+        <table className={EXCEL_TABLE}>
+          <thead>
+            <tr className={EXCEL_THEAD_ROW}>
+              <th className={EXCEL_TH_INDEX}>#</th>
+              <th className={EXCEL_TH}>Exam</th>
+              <th className={EXCEL_TH}>RunningDate</th>
+              <th className={EXCEL_TH}>Dur</th>
+              <th className={EXCEL_TH}>Marks / Neg</th>
+              <th className={EXCEL_TH}>Sheet</th>
+              <th className={EXCEL_TH}>Status</th>
+              <th className={EXCEL_TH}>App</th>
+              <th className={`${EXCEL_TH} text-right`}>Actions</th>
+            </tr>
+          </thead>
+          <tbody className={EXCEL_TBODY}>
+            {list.map((item) => {
+              const isBusy = busyId === item.examId;
+              const isEditingInline = inlineEditId === item.examId;
 
-            <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500">
-              <span>{item.subject}</span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono text-[11px]">{item.examId}</span>
-              <span aria-hidden="true">·</span>
-              <span className="inline-flex items-center gap-1 font-mono tabular-nums">
-                <Calendar className="h-3 w-3" />
-                RunningDate: {item.runningDate || item.examDate || 'Not set'}{' '}
-                {item.startTime && item.endTime ? `(${item.startTime}–${item.endTime})` : ''}
-              </span>
-            </div>
+              return [
+                <tr key={item.examId} className={EXCEL_TR}>
+                  <td className={EXCEL_TD_INDEX}>{item.serialNumber}</td>
+                  <td className={EXCEL_TD}>
+                    <button
+                      type="button"
+                      onClick={() => setAnalyticsTarget({ kind: 'exam', exam: item })}
+                      className="min-w-0 text-left font-medium text-slate-900 hover:text-indigo-700"
+                    >
+                      <span className="block truncate">{item.title}</span>
+                      <span className="block truncate font-mono text-[11px] font-normal text-slate-500">
+                        {item.examId}
+                        {item.syllabus ? ` · ${item.syllabus}` : ''}
+                      </span>
+                    </button>
+                  </td>
+                  <td className={`${EXCEL_TD} font-mono text-[11px] text-slate-700 tabular-nums whitespace-nowrap`}>
+                    {item.runningDate || item.examDate || '—'}
+                    {item.startTime && item.endTime ? (
+                      <span className="ml-1 text-slate-400">
+                        ({item.startTime}–{item.endTime})
+                      </span>
+                    ) : null}
+                  </td>
+                  <td className={`${EXCEL_TD} font-mono text-[11px] text-slate-700 tabular-nums whitespace-nowrap`}>
+                    {item.durationMinutes ?? 30}m
+                  </td>
+                  <td className={`${EXCEL_TD} font-mono text-[11px] text-slate-700 tabular-nums whitespace-nowrap`}>
+                    +{item.marksPerQuestion ?? 1} / -{item.negativeMark ?? 0}
+                  </td>
+                  <td className={`${EXCEL_TD} font-mono text-[11px] text-slate-600 whitespace-nowrap`}>
+                    {item.sheetName || '—'}
+                    {item.questionCount ? ` (${item.questionCount}Q)` : ''}
+                  </td>
+                  <td className={`${EXCEL_TD} whitespace-nowrap`}>
+                    <div className="flex items-center gap-1.5">
+                      <StatusBadge tone={examStatusToTone(item.status)} label={item.status} />
+                      <div className="inline-flex items-center rounded border border-slate-200 bg-slate-50 p-0.5">
+                        {(['Running', 'Upcoming', 'Archive'] as const).map((statusOption) => {
+                          const selected = item.status === statusOption;
+                          return (
+                            <button
+                              key={statusOption}
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleQuickStatus(item, statusOption)}
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap ${
+                                selected
+                                  ? 'bg-white text-slate-900 shadow-sm'
+                                  : 'text-slate-500 hover:text-slate-900'
+                              }`}
+                            >
+                              {statusOption === 'Upcoming'
+                                ? 'Up'
+                                : statusOption === 'Running'
+                                  ? 'Run'
+                                  : 'Arch'}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </td>
+                  <td className={`${EXCEL_TD} whitespace-nowrap`}>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleToggleExamPublished(item)}
+                      className={`rounded border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${
+                        item.isPublished
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                          : 'border-slate-200 bg-white text-slate-500'
+                      }`}
+                    >
+                      {item.isPublished ? 'Active' : 'Inactive'}
+                    </button>
+                  </td>
+                  <td className={`${EXCEL_TD} text-right whitespace-nowrap`}>
+                    <div className="inline-flex items-center justify-end gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          isEditingInline ? setInlineEditId(null) : openInlineRoutine(item)
+                        }
+                        className={`inline-flex h-7 items-center gap-1 rounded border px-2 text-[11px] font-medium ${
+                          isEditingInline
+                            ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                        title="Schedule / Routine"
+                      >
+                        <Calendar className="h-3 w-3" />
+                        Date
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAnalyticsTarget({ kind: 'exam', exam: item })}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-white text-slate-600 hover:border-indigo-300 hover:text-indigo-700"
+                        title="Analytics"
+                      >
+                        <BarChart3 className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenExamLeaderboard(item.examId)}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-white text-slate-600 hover:border-indigo-300 hover:text-indigo-700"
+                        title="Leaderboard"
+                      >
+                        <Trophy className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEditControl(item)}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                        aria-label={`Edit ${item.title}`}
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => setDeletingControl(item)}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-white text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600"
+                        aria-label={`Delete ${item.title}`}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </td>
+                </tr>,
+                isEditingInline ? (
+                  <tr key={`${item.examId}-inline`} className="bg-slate-50/90">
+                    <td colSpan={9} className="px-4 py-3">
+                      <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-3">
+                        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-8">
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600">
+                              Serial #
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              value={inlineDraft.serialNumber}
+                              onChange={(e) =>
+                                setInlineDraft((d) => ({
+                                  ...d,
+                                  serialNumber: Number(e.target.value),
+                                }))
+                              }
+                              className="mt-1 w-full rounded border border-slate-200 px-2 py-1 font-mono text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600">
+                              Subject
+                            </label>
+                            <input
+                              type="text"
+                              list="subject-suggestions"
+                              value={inlineDraft.subject}
+                              onChange={(e) =>
+                                setInlineDraft((d) => ({ ...d, subject: e.target.value }))
+                              }
+                              className="mt-1 w-full rounded border border-slate-200 px-2 py-1 text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600">
+                              RunningDate
+                            </label>
+                            <input
+                              type="date"
+                              value={inlineDraft.runningDate}
+                              onChange={(e) =>
+                                setInlineDraft((d) => ({
+                                  ...d,
+                                  runningDate: e.target.value,
+                                  markArchive: false,
+                                }))
+                              }
+                              className="mt-1 w-full rounded border border-slate-200 px-2 py-1 font-mono text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600">
+                              Dur (min)
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              value={inlineDraft.durationMinutes}
+                              onChange={(e) =>
+                                setInlineDraft((d) => ({
+                                  ...d,
+                                  durationMinutes: Number(e.target.value),
+                                }))
+                              }
+                              className="mt-1 w-full rounded border border-slate-200 px-2 py-1 font-mono text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600">
+                              Marks / Q
+                            </label>
+                            <input
+                              type="number"
+                              step="0.25"
+                              min={0}
+                              value={inlineDraft.marksPerQuestion}
+                              onChange={(e) =>
+                                setInlineDraft((d) => ({
+                                  ...d,
+                                  marksPerQuestion: Number(e.target.value),
+                                }))
+                              }
+                              className="mt-1 w-full rounded border border-slate-200 px-2 py-1 font-mono text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600">
+                              Neg Mark
+                            </label>
+                            <input
+                              type="number"
+                              step="0.25"
+                              min={0}
+                              value={inlineDraft.negativeMark}
+                              onChange={(e) =>
+                                setInlineDraft((d) => ({
+                                  ...d,
+                                  negativeMark: Number(e.target.value),
+                                }))
+                              }
+                              className="mt-1 w-full rounded border border-slate-200 px-2 py-1 font-mono text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600">
+                              Start
+                            </label>
+                            <input
+                              type="time"
+                              value={inlineDraft.startTime}
+                              onChange={(e) =>
+                                setInlineDraft((d) => ({ ...d, startTime: e.target.value }))
+                              }
+                              className="mt-1 w-full rounded border border-slate-200 px-2 py-1 font-mono text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600">
+                              End
+                            </label>
+                            <input
+                              type="time"
+                              value={inlineDraft.endTime}
+                              onChange={(e) =>
+                                setInlineDraft((d) => ({ ...d, endTime: e.target.value }))
+                              }
+                              className="mt-1 w-full rounded border border-slate-200 px-2 py-1 font-mono text-xs"
+                            />
+                          </div>
+                        </div>
 
-            {!isEditingInline && item.syllabus && (
-              <p className="mt-1.5 line-clamp-1 text-xs text-slate-600">{item.syllabus}</p>
-            )}
-          </div>
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600">
+                              SheetName
+                            </label>
+                            <input
+                              type="text"
+                              value={inlineDraft.sheetName}
+                              onChange={(e) =>
+                                setInlineDraft((d) => ({ ...d, sheetName: e.target.value }))
+                              }
+                              className="mt-1 w-full rounded border border-slate-200 px-2 py-1 font-mono text-xs"
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className="block text-[11px] font-medium text-slate-600">
+                              Syllabus
+                            </label>
+                            <input
+                              type="text"
+                              value={inlineDraft.syllabus}
+                              onChange={(e) =>
+                                setInlineDraft((d) => ({ ...d, syllabus: e.target.value }))
+                              }
+                              className="mt-1 w-full rounded border border-slate-200 px-2 py-1 text-xs"
+                            />
+                          </div>
+                        </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            {/* Inline Status Switcher */}
-            <div className="flex items-center gap-0.5 rounded-lg bg-slate-100 p-0.5">
-              {(['Running', 'Upcoming', 'Archive'] as const).map((statusOption) => {
-                const selected = item.status === statusOption;
-                return (
-                  <button
-                    key={statusOption}
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => handleQuickStatus(item, statusOption)}
-                    title={
-                      statusOption === 'Running'
-                        ? 'Set RunningDate to today & mark Running'
-                        : statusOption === 'Upcoming'
-                          ? 'Requires a future RunningDate (after today)'
-                          : 'Manually Archive this exam'
-                    }
-                    className={`min-h-[28px] rounded-md px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
-                      selected
-                        ? 'bg-white text-slate-900 shadow-sm'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {statusOption}
-                  </button>
-                );
-              })}
-            </div>
-
-            <button
-              type="button"
-              disabled={isBusy}
-              onClick={() => handleToggleExamPublished(item)}
-              className={`min-h-[32px] rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
-                item.isPublished
-                  ? 'border-slate-200 bg-white text-slate-700 hover:bg-amber-50'
-                  : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-              }`}
-            >
-              {item.isPublished ? 'Deactivate' : 'Activate'}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => (isEditingInline ? setInlineEditId(null) : openInlineRoutine(item))}
-              className={`inline-flex min-h-[32px] items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
-                isEditingInline
-                  ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
-                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              <Calendar className="h-3 w-3" />
-              Routine
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setAnalyticsTarget({ kind: 'exam', exam: item })}
-              className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap"
-              title="View exam analytics & participants"
-            >
-              <BarChart3 className="h-3 w-3" />
-              Analytics
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onOpenExamLeaderboard(item.examId)}
-              className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap"
-              title="Open full leaderboard tab"
-            >
-              <Trophy className="h-3 w-3" />
-              Ranks
-            </button>
-
-            <button
-              type="button"
-              onClick={() => openEditControl(item)}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-              aria-label={`Edit ${item.title}`}
-            >
-              <Pencil className="h-3.5 w-3.5" />
-            </button>
-
-            <button
-              type="button"
-              disabled={isBusy}
-              onClick={() => setDeletingControl(item)}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600"
-              aria-label={`Delete ${item.title}`}
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </div>
-
-        {/* Inline Routine Editor */}
-        {isEditingInline && (
-          <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3.5 space-y-3">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-5">
-              <div>
-                <label className="block text-[11px] font-medium text-slate-600">Serial #</label>
-                <input
-                  type="number"
-                  min={1}
-                  value={inlineDraft.serialNumber}
-                  onChange={(e) =>
-                    setInlineDraft((d) => ({ ...d, serialNumber: Number(e.target.value) }))
-                  }
-                  className="mt-1 min-h-[34px] w-full rounded-md border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs text-slate-900"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-medium text-slate-600">
-                  Subject / Subgroup
-                </label>
-                <input
-                  type="text"
-                  list="subject-suggestions"
-                  value={inlineDraft.subject}
-                  onChange={(e) => setInlineDraft((d) => ({ ...d, subject: e.target.value }))}
-                  className="mt-1 min-h-[34px] w-full rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-900"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-medium text-slate-600">
-                  RunningDate (YYYY-MM-DD)
-                </label>
-                <input
-                  type="date"
-                  value={inlineDraft.runningDate}
-                  onChange={(e) =>
-                    setInlineDraft((d) => ({
-                      ...d,
-                      runningDate: e.target.value,
-                      markArchive: false,
-                    }))
-                  }
-                  className="mt-1 min-h-[34px] w-full rounded-md border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs text-slate-900"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-medium text-slate-600">Start Time</label>
-                <input
-                  type="time"
-                  value={inlineDraft.startTime}
-                  onChange={(e) => setInlineDraft((d) => ({ ...d, startTime: e.target.value }))}
-                  className="mt-1 min-h-[34px] w-full rounded-md border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs text-slate-900"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-medium text-slate-600">End Time</label>
-                <input
-                  type="time"
-                  value={inlineDraft.endTime}
-                  onChange={(e) => setInlineDraft((d) => ({ ...d, endTime: e.target.value }))}
-                  className="mt-1 min-h-[34px] w-full rounded-md border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs text-slate-900"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-[11px] font-medium text-slate-600">Syllabus</label>
-              <textarea
-                rows={2}
-                value={inlineDraft.syllabus}
-                onChange={(e) => setInlineDraft((d) => ({ ...d, syllabus: e.target.value }))}
-                className="mt-1 w-full rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900"
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
-                <span>
-                  Auto status for today ({getTodayDateString()}):{' '}
-                  <strong className="text-slate-900">
-                    {resolveExamStatusByDate(
-                      inlineDraft.markArchive ? 'Archive' : 'Upcoming',
-                      inlineDraft.runningDate
-                    )}
-                  </strong>
-                </span>
-                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={inlineDraft.markArchive}
-                    onChange={(e) =>
-                      setInlineDraft((d) => ({ ...d, markArchive: e.target.checked }))
-                    }
-                    className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600"
-                  />
-                  Manual Archive
-                </label>
-              </div>
-
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setInlineEditId(null)}
-                  className="min-h-[32px] rounded-md border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => handleSaveInlineRoutine(item)}
-                  className="inline-flex min-h-[32px] items-center gap-1 rounded-md bg-indigo-600 px-3 py-1 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
-                >
-                  <Check className="h-3.5 w-3.5" />
-                  Save Routine
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-3 text-xs text-slate-600">
+                            <span>
+                              Auto:{' '}
+                              <strong className="text-slate-900">
+                                {resolveExamStatusByDate(
+                                  inlineDraft.markArchive ? 'Archive' : 'Upcoming',
+                                  inlineDraft.runningDate
+                                )}
+                              </strong>
+                            </span>
+                            <label className="inline-flex cursor-pointer items-center gap-1.5">
+                              <input
+                                type="checkbox"
+                                checked={inlineDraft.markArchive}
+                                onChange={(e) =>
+                                  setInlineDraft((d) => ({
+                                    ...d,
+                                    markArchive: e.target.checked,
+                                  }))
+                                }
+                                className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600"
+                              />
+                              Manual Archive
+                            </label>
+                          </div>
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setInlineEditId(null)}
+                              className="rounded border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleSaveInlineRoutine(item)}
+                              className="inline-flex items-center gap-1 rounded bg-indigo-600 px-3 py-1 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                              Save
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </td>
+                  </tr>
+                ) : null,
+              ];
+            })}
+          </tbody>
+        </table>
       </div>
     );
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       {/* Top Toolbar */}
-      <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4">
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+      <div className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white p-3.5">
+        <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:flex-1">
             <div className="relative flex-1 sm:max-w-xs">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -1112,8 +1426,8 @@ export function ExamsHierarchyView({
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search exams, subjects, or courses..."
-                className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-slate-50 pl-9 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                placeholder="Search exams, subjects, courses..."
+                className="min-h-[36px] w-full rounded-lg border border-slate-200 bg-slate-50 pl-9 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none"
               />
             </div>
 
@@ -1123,132 +1437,160 @@ export function ExamsHierarchyView({
                   key={st}
                   type="button"
                   onClick={() => setStatusFilter(st)}
-                  className={`min-h-[30px] rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                  className={`min-h-[28px] rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
                     statusFilter === st
                       ? 'bg-white text-slate-900 shadow-sm'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  {st === 'all' ? 'All Statuses' : st}
+                  {st === 'all' ? 'All' : st}
                 </button>
               ))}
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {courses.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setMobileViewCourse(courses[0])}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap"
+              >
+                <Smartphone className="h-3.5 w-3.5" />
+                Mobile View
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
                 downloadExamMultiSheetTemplate();
-                showToast('Exam workbook template downloaded', 'success', 'Memorizer_Exam_Workbook_Template.xlsx');
+                showToast('Exam workbook template downloaded', 'success');
               }}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap"
             >
               <Download className="h-3.5 w-3.5" />
-              Template .xlsx
+              .xlsx
             </button>
             <button
               type="button"
               onClick={() => {
                 downloadExamSingleSheetCsvTemplate();
-                showToast('Exam CSV template downloaded', 'success', 'Memorizer_Exam_SingleSheet_Template.csv');
+                showToast('Exam CSV template downloaded', 'success');
               }}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap"
             >
               <Download className="h-3.5 w-3.5" />
-              Template .csv
+              .csv
             </button>
             {onOpenTemplatesGuide && (
               <button
                 type="button"
                 onClick={() => onOpenTemplatesGuide('exam')}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
               >
                 <BookOpen className="h-3.5 w-3.5" />
                 Guide
               </button>
             )}
+            {boundExamUrls.length > 0 && (
+              <button
+                type="button"
+                disabled={syncingFolderAll}
+                onClick={() => handleSyncAllFromExamFolder(false, false)}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100 disabled:opacity-60 whitespace-nowrap"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${syncingFolderAll ? 'animate-spin' : ''}`} />
+                {syncingFolderAll ? 'Syncing...' : 'Sync Drive'}
+              </button>
+            )}
             <button
               type="button"
               onClick={openImportModal}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100 whitespace-nowrap"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100 whitespace-nowrap"
             >
               <FileSpreadsheet className="h-3.5 w-3.5" />
-              Import / Sync Exams
+              Import Sheet
             </button>
             <button
               type="button"
               onClick={openAddCourse}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
             >
               <Plus className="h-3.5 w-3.5" />
-              Add Group
+              Course
             </button>
             <button
               type="button"
               onClick={() => openAddControl()}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 whitespace-nowrap"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 whitespace-nowrap"
             >
               <Plus className="h-3.5 w-3.5" />
-              Add Exam
+              Exam
             </button>
           </div>
         </div>
       </div>
 
-      {/* Daily Status Rollover Sync Banner */}
+      {/* Concise Status Alerts */}
+      {boundExamUrls.length === 0 && (
+        <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-700" />
+          <span>
+            <span className="font-mono">examsSourceUrl</span> not configured in Drive Sources.
+          </span>
+        </div>
+      )}
+
+      {coursesMissingSourceUrl.length > 0 && (
+        <div className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs text-red-900">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-red-700" />
+          <span>{coursesMissingSourceUrl.length} exam course(s) missing source URL.</span>
+        </div>
+      )}
+
       {staleStatusCount > 0 && (
-        <div className="flex flex-col gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0">
-            <p className="text-xs font-semibold text-amber-950">
-              {staleStatusCount} exam(s) rolled over for today ({getTodayDateString()})
-            </p>
-            <p className="mt-0.5 text-xs text-amber-900">
-              Their auto-calculated status changed based on RunningDate. Sync to Firestore so the Android app reflects today&apos;s status immediately.
-            </p>
-          </div>
+        <div className="flex flex-col gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-xs font-medium text-amber-950">
+            {staleStatusCount} exam status update(s) ready for {getTodayDateString()}
+          </p>
           <button
             type="button"
             disabled={syncingDaily}
             onClick={handleSyncDailyStatuses}
-            className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3.5 py-1.5 text-xs font-medium text-amber-950 hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap"
+            className="inline-flex min-h-[32px] shrink-0 items-center gap-1.5 rounded-md border border-amber-300 bg-white px-3 py-1 text-xs font-medium text-amber-950 hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap"
           >
             <Check className="h-3.5 w-3.5" />
-            {syncingDaily ? 'Syncing...' : `Sync Today's Statuses (${staleStatusCount})`}
+            {syncingDaily ? 'Syncing...' : `Sync Rollover (${staleStatusCount})`}
           </button>
         </div>
       )}
 
-      {/* Grouped Hierarchy: Course (Group) -> Subject (Subgroup) -> Exam (Serial) */}
+      {/* Grouped Hierarchy: Course -> Subject -> Excel Exam Table */}
       {loading ? (
-        <div className="space-y-4">
+        <div className="space-y-3">
           {Array.from({ length: 3 }).map((_, i) => (
-            <div key={i} className="h-36 animate-pulse rounded-xl border border-slate-200 bg-white" />
+            <div key={i} className="h-32 animate-pulse rounded-lg border border-slate-200 bg-white" />
           ))}
         </div>
       ) : courses.length === 0 && filteredExams.length === 0 ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-12 text-center">
-          <p className="text-sm font-medium text-slate-800">No exam groups or exams yet</p>
-          <p className="mt-1 text-xs text-slate-500">
-            Import an Excel / Google Sheet workbook from Drive or create an Exam Course group to
-            begin organizing exams by subgroup and serial.
-          </p>
-          <div className="mt-4 flex flex-wrap justify-center gap-2">
+        <div className="rounded-lg border border-slate-200 bg-white p-10 text-center">
+          <p className="text-xs font-medium text-slate-700">No exam courses or exams found.</p>
+          <div className="mt-3 flex flex-wrap justify-center gap-2">
             <button
               type="button"
               onClick={openImportModal}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white hover:bg-indigo-700"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-700"
             >
-              <FileSpreadsheet className="h-4 w-4" />
-              Import from Drive or Excel
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+              Import Workbook
             </button>
             <button
               type="button"
               onClick={openAddCourse}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
             >
-              <Plus className="h-4 w-4" />
-              Create Exam Group
+              <Plus className="h-3.5 w-3.5" />
+              Add Course
             </button>
           </div>
         </div>
@@ -1260,7 +1602,6 @@ export function ExamsHierarchyView({
             const isBusy = busyId === course.courseId;
             const safeSource = course.sourceUrl.trim() && isSafeHttpUrl(course.sourceUrl);
 
-            // Unique subgroups inside this course
             const subgroups = Array.from(
               new Set(courseExams.map((e) => e.subject || 'General'))
             ).sort();
@@ -1271,17 +1612,14 @@ export function ExamsHierarchyView({
                 : subgroups.filter((s) => s === activeSubgroupFilter);
 
             return (
-              <section
-                key={course.courseId}
-                className="overflow-hidden rounded-xl border border-slate-200 bg-white"
-              >
-                {/* Group Header */}
-                <div className="flex flex-col justify-between gap-3 bg-slate-50/70 px-5 py-4 lg:flex-row lg:items-center">
-                  <div className="flex min-w-0 items-start gap-3">
+              <section key={course.courseId} className={EXCEL_TABLE_WRAPPER}>
+                {/* Course Group Header */}
+                <div className="flex flex-col justify-between gap-2.5 bg-slate-100/80 px-4 py-3 lg:flex-row lg:items-center">
+                  <div className="flex min-w-0 items-center gap-2.5">
                     <button
                       type="button"
                       onClick={() => toggleCourseCollapse(course.courseId)}
-                      className="mt-0.5 rounded-md p-1 text-slate-500 hover:bg-slate-200/70 hover:text-slate-900"
+                      className="rounded p-1 text-slate-500 hover:bg-slate-200 hover:text-slate-900"
                       aria-label={isCollapsed ? 'Expand course' : 'Collapse course'}
                     >
                       {isCollapsed ? (
@@ -1296,7 +1634,7 @@ export function ExamsHierarchyView({
                         <button
                           type="button"
                           onClick={() => setAnalyticsTarget({ kind: 'course', course })}
-                          className="truncate text-left font-display text-base font-semibold text-slate-900 hover:text-indigo-700"
+                          className="truncate text-left font-display text-sm font-semibold text-slate-900 hover:text-indigo-700"
                         >
                           {course.title}
                         </button>
@@ -1304,26 +1642,42 @@ export function ExamsHierarchyView({
                           tone={course.isPublished ? 'published' : 'archive'}
                           label={course.isPublished ? 'Active' : 'Inactive'}
                         />
-                        <span className="font-mono text-xs text-slate-500 tabular-nums">
-                          {courseExams.length} exam(s)
+                        <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                          {courseExams.length} exam(s) · {course.courseId}
                         </span>
                       </div>
-                      <p className="mt-0.5 truncate text-xs text-slate-500">
-                        {course.subtitle ? `${course.subtitle} · ` : ''}
-                        <span className="font-mono">{course.courseId}</span>
-                      </p>
                     </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
+                      onClick={() => setMobileViewCourse(course)}
+                      className="inline-flex min-h-[30px] items-center gap-1 rounded border border-indigo-200 bg-white px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50 whitespace-nowrap"
+                    >
+                      <Smartphone className="h-3 w-3" />
+                      Mobile View
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => setAnalyticsTarget({ kind: 'course', course })}
-                      className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap"
+                      className="inline-flex min-h-[30px] items-center gap-1 rounded border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap"
                     >
                       <BarChart3 className="h-3 w-3" />
                       Analytics
                     </button>
+
+                    {safeSource && (
+                      <button
+                        type="button"
+                        onClick={() => setPreviewCourse(course)}
+                        className="inline-flex min-h-[30px] items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100 whitespace-nowrap"
+                      >
+                        <FileSpreadsheet className="h-3 w-3" />
+                        Preview
+                      </button>
+                    )}
 
                     {safeSource && (
                       <>
@@ -1337,7 +1691,7 @@ export function ExamsHierarchyView({
                               showToast('Copy failed', 'error');
                             }
                           }}
-                          className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 hover:border-indigo-300 hover:text-indigo-700"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-white text-slate-500 hover:border-indigo-300 hover:text-indigo-700"
                           title="Copy Sheet URL"
                           aria-label={`Copy URL for ${course.title}`}
                         >
@@ -1347,7 +1701,7 @@ export function ExamsHierarchyView({
                           href={course.sourceUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                          className="inline-flex min-h-[30px] items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                         >
                           Sheet
                           <ExternalLink className="h-3 w-3" />
@@ -1359,21 +1713,21 @@ export function ExamsHierarchyView({
                       type="button"
                       disabled={isBusy}
                       onClick={() => handleToggleDefaultEnrolled(course)}
-                      className={`inline-flex min-h-[32px] items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
+                      className={`inline-flex min-h-[30px] items-center gap-1 rounded border px-2 py-1 text-xs font-medium whitespace-nowrap ${
                         course.defaultEnrolled
                           ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
                           : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                       }`}
                     >
-                      <UserCheck className="h-3.5 w-3.5" />
-                      {course.defaultEnrolled ? 'Auto-Enroll' : 'Manual Enroll'}
+                      <UserCheck className="h-3 w-3" />
+                      {course.defaultEnrolled ? 'Auto-Enroll' : 'Manual'}
                     </button>
 
                     <button
                       type="button"
                       disabled={isBusy}
                       onClick={() => handleToggleCoursePublished(course)}
-                      className="min-h-[32px] rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                      className="min-h-[30px] rounded border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                     >
                       {course.isPublished ? 'Deactivate' : 'Activate'}
                     </button>
@@ -1381,16 +1735,16 @@ export function ExamsHierarchyView({
                     <button
                       type="button"
                       onClick={() => openAddControl(course.courseId)}
-                      className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-indigo-200 bg-white px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50 whitespace-nowrap"
+                      className="inline-flex min-h-[30px] items-center gap-1 rounded border border-indigo-200 bg-white px-2 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50 whitespace-nowrap"
                     >
-                      <Plus className="h-3.5 w-3.5" />
+                      <Plus className="h-3 w-3" />
                       Exam
                     </button>
 
                     <button
                       type="button"
                       onClick={() => openEditCourse(course)}
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                       aria-label={`Edit ${course.title}`}
                     >
                       <Pencil className="h-3.5 w-3.5" />
@@ -1400,7 +1754,7 @@ export function ExamsHierarchyView({
                       type="button"
                       disabled={isBusy}
                       onClick={() => setDeletingCourse(course)}
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-white text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600"
                       aria-label={`Delete ${course.title}`}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -1408,13 +1762,13 @@ export function ExamsHierarchyView({
                   </div>
                 </div>
 
-                {/* Expanded Course Body: Subgroup Filter & Subgroup Sections */}
+                {/* Expanded Course Body */}
                 {!isCollapsed && (
-                  <div className="border-t border-slate-200">
+                  <div className="border-t border-slate-300">
                     {subgroups.length > 1 && (
-                      <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-100 bg-white px-5 py-2.5">
-                        <span className="mr-1 text-xs font-medium text-slate-500">
-                          Subgroup:
+                      <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 bg-white px-4 py-2">
+                        <span className="mr-1 text-[11px] font-medium text-slate-500">
+                          Subject:
                         </span>
                         <button
                           type="button"
@@ -1424,7 +1778,7 @@ export function ExamsHierarchyView({
                               [course.courseId]: 'all',
                             }))
                           }
-                          className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                          className={`rounded px-2 py-0.5 text-xs font-medium ${
                             activeSubgroupFilter === 'all'
                               ? 'bg-indigo-50 text-indigo-700'
                               : 'text-slate-600 hover:bg-slate-100'
@@ -1447,7 +1801,7 @@ export function ExamsHierarchyView({
                                   [course.courseId]: sg,
                                 }))
                               }
-                              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                              className={`rounded px-2 py-0.5 text-xs font-medium ${
                                 active
                                   ? 'bg-indigo-50 text-indigo-700'
                                   : 'text-slate-600 hover:bg-slate-100'
@@ -1461,11 +1815,11 @@ export function ExamsHierarchyView({
                     )}
 
                     {courseExams.length === 0 ? (
-                      <div className="px-5 py-6 text-center text-xs text-slate-500">
-                        No exams inside this group match the current filters.
+                      <div className="px-4 py-6 text-center text-xs text-slate-500">
+                        No exams match current filter.
                       </div>
                     ) : (
-                      <div className="divide-y divide-slate-200">
+                      <div className="divide-y divide-slate-300">
                         {visibleSubgroups.map((sg) => {
                           const sgKey = `${course.courseId}::${sg}`;
                           const sgCollapsed = collapsedSubgroups.has(sgKey);
@@ -1478,9 +1832,9 @@ export function ExamsHierarchyView({
                               <button
                                 type="button"
                                 onClick={() => toggleSubgroupCollapse(sgKey)}
-                                className="flex w-full items-center justify-between bg-slate-50/40 px-5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                                className="flex w-full items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-1.5 text-left text-xs font-semibold text-slate-700 hover:bg-slate-100"
                               >
-                                <span className="flex items-center gap-2">
+                                <span className="flex items-center gap-1.5">
                                   {sgCollapsed ? (
                                     <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
                                   ) : (
@@ -1489,10 +1843,10 @@ export function ExamsHierarchyView({
                                   {sg}
                                 </span>
                                 <span className="font-mono text-[11px] font-normal text-slate-500 tabular-nums">
-                                  {sgExams.length} exam(s)
+                                  {sgExams.length}
                                 </span>
                               </button>
-                              {!sgCollapsed && <div>{sgExams.map(renderExamRow)}</div>}
+                              {!sgCollapsed && renderExamTable(sgExams)}
                             </div>
                           );
                         })}
@@ -1504,19 +1858,14 @@ export function ExamsHierarchyView({
             );
           })}
 
-          {/* Unassigned / Other Exams */}
           {orphanExams.length > 0 && (
-            <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-              <div className="bg-slate-50 px-5 py-3.5">
-                <h3 className="font-display text-sm font-semibold text-slate-900">
-                  Other / Unlinked Exams ({orphanExams.length})
+            <section className={EXCEL_TABLE_WRAPPER}>
+              <div className="border-b border-slate-300 bg-slate-100 px-4 py-2.5">
+                <h3 className="font-display text-xs font-semibold text-slate-800">
+                  Unlinked Exams ({orphanExams.length})
                 </h3>
-                <p className="text-xs text-slate-500">
-                  Exams whose <span className="font-mono">courseId</span> is not listed in{' '}
-                  <span className="font-mono">examCourseCatalog</span> yet.
-                </p>
               </div>
-              <div>{orphanExams.map(renderExamRow)}</div>
+              {renderExamTable(orphanExams)}
             </section>
           )}
         </div>
@@ -1531,16 +1880,9 @@ export function ExamsHierarchyView({
         >
           <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 shadow-xl space-y-5">
             <div className="flex items-center justify-between">
-              <div>
-                <h3 className="font-display text-base font-semibold text-slate-900">
-                  Import / Sync Exams from Drive or Excel
-                </h3>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  Parses <span className="font-mono">Courses</span>,{' '}
-                  <span className="font-mono">Exams/Routine</span>, and{' '}
-                  <span className="font-mono">Questions</span> sheets using SheetJS.
-                </p>
-              </div>
+              <h3 className="font-display text-base font-semibold text-slate-900">
+                Import / Sync Exam Workbook
+              </h3>
               <button
                 type="button"
                 onClick={() => setImportModalOpen(false)}
@@ -1563,7 +1905,15 @@ export function ExamsHierarchyView({
                   placeholder="https://drive.google.com/... or https://docs.google.com/spreadsheets/..."
                   className="min-h-[40px] flex-1 rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
                 />
-                {!driveAccessToken ? (
+                <button
+                  type="button"
+                  disabled={scanningImport}
+                  onClick={() => handleScanImportSource()}
+                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60 whitespace-nowrap"
+                >
+                  {scanningImport ? 'Scanning...' : 'Scan Drive'}
+                </button>
+                {!driveAccessToken && (
                   <button
                     type="button"
                     disabled={reconnectingDrive}
@@ -1573,19 +1923,11 @@ export function ExamsHierarchyView({
                         await handleScanImportSource(token);
                       }
                     }}
-                    className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-medium text-amber-900 hover:bg-amber-100 whitespace-nowrap"
+                    className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                    title="Optional: Connect Google OAuth if your Drive file/folder is private"
                   >
                     <HardDrive className="h-3.5 w-3.5" />
-                    Reconnect Drive
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={scanningImport}
-                    onClick={() => handleScanImportSource()}
-                    className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60 whitespace-nowrap"
-                  >
-                    {scanningImport ? 'Scanning...' : 'Scan Drive'}
+                    OAuth Drive
                   </button>
                 )}
               </div>
@@ -1656,6 +1998,11 @@ export function ExamsHierarchyView({
                     Question row(s)
                   </span>
                 </div>
+                {parsedResult.courses.some((c) => !c.sourceUrl.trim()) && (
+                  <p className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900">
+                    Warning: Local files have no Google Drive URL. Paste the Google Drive / Sheet URL in step 1 (or edit the course later) so Android users can download the exam questions.
+                  </p>
+                )}
               </div>
             )}
 
@@ -1991,14 +2338,67 @@ export function ExamsHierarchyView({
                 </div>
               </div>
 
-              <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
-                Today is <span className="font-mono font-semibold text-slate-900">{getTodayDateString()}</span>.
-                Calculated status:{' '}
-                <strong className="text-slate-900">
-                  {resolveExamStatusByDate(controlForm.status, controlForm.runningDate)}
-                </strong>{' '}
-                (Today &lt; RunningDate → Upcoming, Today === RunningDate → Running, Today &gt; RunningDate or manual Archive → Archive).
-              </p>
+              <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">Duration (min)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={controlForm.durationMinutes ?? 30}
+                    onChange={(e) =>
+                      setControlForm({
+                        ...controlForm,
+                        durationMinutes: Number(e.target.value),
+                      })
+                    }
+                    className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">Marks / Q</label>
+                  <input
+                    type="number"
+                    step="0.25"
+                    min={0}
+                    value={controlForm.marksPerQuestion ?? 1}
+                    onChange={(e) =>
+                      setControlForm({
+                        ...controlForm,
+                        marksPerQuestion: Number(e.target.value),
+                      })
+                    }
+                    className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">Negative Mark</label>
+                  <input
+                    type="number"
+                    step="0.25"
+                    min={0}
+                    value={controlForm.negativeMark ?? 0}
+                    onChange={(e) =>
+                      setControlForm({
+                        ...controlForm,
+                        negativeMark: Number(e.target.value),
+                      })
+                    }
+                    className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">SheetName</label>
+                  <input
+                    type="text"
+                    value={controlForm.sheetName || ''}
+                    onChange={(e) =>
+                      setControlForm({ ...controlForm, sheetName: e.target.value })
+                    }
+                    placeholder="e.g. Exam1"
+                    className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs text-slate-900"
+                  />
+                </div>
+              </div>
 
               <div>
                 <label className="block text-xs font-medium text-slate-700">Syllabus</label>
@@ -2019,7 +2419,7 @@ export function ExamsHierarchyView({
                   }
                   className="h-4 w-4 rounded border-slate-300 text-indigo-600"
                 />
-                Active (visible in Android app)
+                Active in App
               </label>
             </div>
 
@@ -2058,6 +2458,18 @@ export function ExamsHierarchyView({
         target={analyticsTarget}
         users={users}
         onClose={() => setAnalyticsTarget(null)}
+      />
+
+      <ExcelSheetPreviewModal
+        target={previewCourse}
+        onClose={() => setPreviewCourse(null)}
+      />
+
+      <MobileExamViewModal
+        course={mobileViewCourse}
+        exams={examControls}
+        users={users}
+        onClose={() => setMobileViewCourse(null)}
       />
 
       <ConfirmDialog

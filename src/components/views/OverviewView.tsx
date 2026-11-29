@@ -21,6 +21,17 @@ import type {
   GlobalAppConfig,
   UserProfile,
 } from '../../types/memorizer';
+import {
+  EXCEL_TABLE,
+  EXCEL_TABLE_WRAPPER,
+  EXCEL_TBODY,
+  EXCEL_TD,
+  EXCEL_TD_INDEX,
+  EXCEL_TH,
+  EXCEL_TH_INDEX,
+  EXCEL_THEAD_ROW,
+  EXCEL_TR,
+} from '../../utils/excelStyles';
 import { formatRelativeTime, isSafeHttpUrl } from '../../utils/firestore';
 import { StatusBadge, examStatusToTone } from '../StatusBadge';
 
@@ -110,14 +121,14 @@ export function OverviewView({
     {
       label: 'Courses',
       value: `${courseItems.filter((c) => c.isPublished).length} / ${courseItems.length}`,
-      subtext: 'Active / total Drive courses',
+      subtext: 'Active / total',
       icon: BookOpen,
       onClick: () => onNavigate('courses_catalog'),
     },
     {
       label: 'Exams & Running',
       value: `${publishedCoursesCount} / ${runningExamsCount}`,
-      subtext: `${examControls.length} scheduled exams`,
+      subtext: `${examControls.length} exams`,
       icon: CalendarCheck2,
       onClick: () => onNavigate('exams'),
     },
@@ -131,33 +142,32 @@ export function OverviewView({
     {
       label: 'Books',
       value: `${bookItems.filter((b) => b.isPublished).length} / ${bookItems.length}`,
-      subtext: 'Active / total Drive books',
+      subtext: 'Active / total',
       icon: BookMarked,
       onClick: () => onNavigate('books_catalog'),
     },
     {
       label: 'Question Bank',
       value: `${qbItems.filter((q) => q.isPublished).length} / ${qbItems.length}`,
-      subtext: 'Active / total Q.Banks',
+      subtext: 'Active / total',
       icon: HelpCircle,
       onClick: () => onNavigate('qb_catalog'),
     },
   ];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Summary KPI Grid */}
       <section aria-label="Summary Metrics">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-5">
           {loading
             ? Array.from({ length: 5 }).map((_, idx) => (
                 <div
                   key={idx}
-                  className="h-[116px] animate-pulse rounded-xl border border-slate-200 bg-white p-5"
+                  className="h-[104px] animate-pulse rounded-lg border border-slate-200 bg-white p-4"
                 >
-                  <div className="h-3.5 w-24 rounded bg-slate-200" />
-                  <div className="mt-4 h-7 w-16 rounded bg-slate-200" />
-                  <div className="mt-2 h-3 w-32 rounded bg-slate-100" />
+                  <div className="h-3 w-20 rounded bg-slate-200" />
+                  <div className="mt-3 h-7 w-16 rounded bg-slate-200" />
                 </div>
               ))
             : summaryCards.map((card) => {
@@ -167,224 +177,260 @@ export function OverviewView({
                     key={card.label}
                     type="button"
                     onClick={card.onClick}
-                    className="group flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5 text-left transition-colors hover:border-indigo-300"
+                    className="group flex flex-col justify-between rounded-lg border border-slate-200 bg-white p-4 text-left transition-colors hover:border-indigo-300"
                   >
                     <div className="flex w-full items-center justify-between gap-2">
                       <span className="text-xs font-medium text-slate-500">{card.label}</span>
                       <Icon className="h-4 w-4 shrink-0 text-slate-400 transition-colors group-hover:text-indigo-600" />
                     </div>
-                    <div className="mt-3 font-display text-2xl font-semibold tracking-tight text-slate-900 tabular-nums">
+                    <div className="mt-2 font-display text-2xl font-semibold tracking-tight text-slate-900 tabular-nums">
                       {card.value}
                     </div>
-                    <p className="mt-1 truncate text-xs text-slate-500">{card.subtext}</p>
+                    <p className="mt-0.5 truncate text-[11px] text-slate-500">{card.subtext}</p>
                   </button>
                 );
               })}
         </div>
       </section>
 
-      {/* Quick Actions: Drive Sources + Maintenance Notice */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <section className="rounded-xl border border-slate-200 bg-white p-5 lg:col-span-7">
-          <div className="flex items-center justify-between gap-4 border-b border-slate-100 pb-4">
-            <div>
-              <h2 className="font-display text-base font-semibold text-slate-900">
-                Remote Drive &amp; Sheet Folders
-              </h2>
-              <p className="mt-0.5 text-xs text-slate-500">
-                Catalog v{sources.catalogVersion} · Controlled from{' '}
-                <span className="font-mono">appConfig/sources</span>
-              </p>
+      {/* Drive Sources Excel Table + Maintenance Notice */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        <section className={`${EXCEL_TABLE_WRAPPER} lg:col-span-7`}>
+          <div className="flex items-center justify-between gap-4 border-b border-slate-300 bg-slate-50 px-4 py-2.5">
+            <div className="flex items-center gap-2">
+              <h2 className="font-display text-sm font-semibold text-slate-900">Drive Sources</h2>
+              <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                v{sources.catalogVersion}
+              </span>
             </div>
             <button
               type="button"
               onClick={() => onNavigate('sources')}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-600 hover:text-indigo-700 whitespace-nowrap"
+              className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-700 whitespace-nowrap"
             >
-              Manage Sources
+              Manage
               <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>
 
-          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {sourceEntries.map((item) => {
-              const hasUrl = item.url.trim().length > 0 && isSafeHttpUrl(item.url);
-              return (
-                <div
-                  key={item.key}
-                  className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/70 px-3.5 py-3"
-                >
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium text-slate-900">{item.label}</p>
-                    <p className="mt-0.5 truncate font-mono text-[11px] text-slate-500">
-                      {hasUrl ? item.url : 'Not configured'}
-                    </p>
-                  </div>
-                  {hasUrl ? (
-                    <a
-                      href={item.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:border-indigo-300 hover:text-indigo-700 whitespace-nowrap"
-                    >
-                      Open
-                      <ExternalLink className="h-3 w-3" />
-                    </a>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => onNavigate('sources')}
-                      className="inline-flex min-h-[34px] shrink-0 items-center rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 whitespace-nowrap"
-                    >
-                      Set URL
-                    </button>
-                  )}
-                </div>
-              );
-            })}
+          <div className="overflow-x-auto">
+            <table className={EXCEL_TABLE}>
+              <thead>
+                <tr className={EXCEL_THEAD_ROW}>
+                  <th className={EXCEL_TH_INDEX}>#</th>
+                  <th className={EXCEL_TH}>Source</th>
+                  <th className={EXCEL_TH}>URL</th>
+                  <th className={`${EXCEL_TH} text-right`}>Link</th>
+                </tr>
+              </thead>
+              <tbody className={EXCEL_TBODY}>
+                {sourceEntries.map((item, idx) => {
+                  const hasUrl = item.url.trim().length > 0 && isSafeHttpUrl(item.url);
+                  return (
+                    <tr key={item.key} className={EXCEL_TR}>
+                      <td className={EXCEL_TD_INDEX}>{idx + 1}</td>
+                      <td className={`${EXCEL_TD} font-medium text-slate-900 whitespace-nowrap`}>
+                        {item.label}
+                      </td>
+                      <td className={`${EXCEL_TD} max-w-[260px] truncate font-mono text-[11px] text-slate-500`}>
+                        {hasUrl ? item.url : 'Not set'}
+                      </td>
+                      <td className={`${EXCEL_TD} text-right whitespace-nowrap`}>
+                        {hasUrl ? (
+                          <a
+                            href={item.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:border-indigo-300 hover:text-indigo-700"
+                          >
+                            Open
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onNavigate('sources')}
+                            className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                          >
+                            Set
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         </section>
 
-        <section className="rounded-xl border border-slate-200 bg-white p-5 lg:col-span-5">
-          <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-4">
-            <div className="flex items-center gap-2.5">
-              <Megaphone className="h-4 w-4 text-indigo-600" />
-              <h2 className="font-display text-base font-semibold text-slate-900">
-                Maintenance Notice
-              </h2>
+        <section className="flex flex-col justify-between rounded-lg border border-slate-200 bg-white p-4 lg:col-span-5">
+          <div>
+            <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <Megaphone className="h-4 w-4 text-indigo-600" />
+                <h2 className="font-display text-sm font-semibold text-slate-900">
+                  Maintenance Notice
+                </h2>
+              </div>
+              <StatusBadge
+                tone={globalConfig.maintenanceNotice.trim() ? 'upcoming' : 'archive'}
+                label={globalConfig.maintenanceNotice.trim() ? 'Active' : 'Inactive'}
+              />
             </div>
-            <StatusBadge
-              tone={globalConfig.maintenanceNotice.trim() ? 'upcoming' : 'archive'}
-              label={globalConfig.maintenanceNotice.trim() ? 'Active Banner' : 'Inactive'}
+
+            <textarea
+              value={noticeDraft}
+              onChange={(e) => setNoticeDraft(e.target.value)}
+              rows={4}
+              placeholder="Notice message (optional)"
+              className="mt-3 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none"
             />
           </div>
-
-          <p className="mt-3 text-xs leading-relaxed text-slate-500">
-            Broadcast a live notice banner inside the Memorizer Android app via{' '}
-            <span className="font-mono text-slate-700">appConfig/global</span>. Leave blank to
-            hide the banner.
-          </p>
-
-          <textarea
-            value={noticeDraft}
-            onChange={(e) => setNoticeDraft(e.target.value)}
-            rows={3}
-            placeholder="e.g. Scheduled exam server maintenance tonight 11:00 PM – 11:30 PM."
-            className="mt-3 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/15"
-          />
 
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
             <button
               type="button"
               disabled={savingNotice || !globalConfig.maintenanceNotice.trim()}
               onClick={() => handleSaveNotice('')}
-              className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-45 whitespace-nowrap"
+              className="min-h-[34px] rounded-lg border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-45 whitespace-nowrap"
             >
-              Clear Notice
+              Clear
             </button>
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => onNavigate('settings')}
-                className="min-h-[38px] rounded-lg px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 whitespace-nowrap"
+                className="min-h-[34px] rounded-lg px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 whitespace-nowrap"
               >
-                All Settings
+                Settings
               </button>
               <button
                 type="button"
                 disabled={savingNotice}
                 onClick={() => handleSaveNotice(noticeDraft)}
-                className="min-h-[38px] rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-medium text-white transition-colors hover:bg-indigo-700 disabled:opacity-60 whitespace-nowrap"
+                className="min-h-[34px] rounded-lg bg-indigo-600 px-3.5 py-1 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60 whitespace-nowrap"
               >
-                {savingNotice ? 'Saving...' : 'Publish Notice'}
+                {savingNotice ? 'Saving...' : 'Publish'}
               </button>
             </div>
           </div>
         </section>
       </div>
 
-      {/* Recent Exam Controls & Recent Active Users */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <section className="rounded-xl border border-slate-200 bg-white p-5">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-3.5">
-            <h2 className="font-display text-base font-semibold text-slate-900">
-              Live &amp; Upcoming Exams
+      {/* Recent Exams & Learners Excel Tables */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        <section className={EXCEL_TABLE_WRAPPER}>
+          <div className="flex items-center justify-between border-b border-slate-300 bg-slate-50 px-4 py-2.5">
+            <h2 className="font-display text-sm font-semibold text-slate-900">
+              Exams ({examControls.length})
             </h2>
             <button
               type="button"
               onClick={() => onNavigate('exams')}
               className="text-xs font-medium text-indigo-600 hover:text-indigo-700"
             >
-              Manage Exams
+              Manage
             </button>
           </div>
           {loading ? (
-            <div className="mt-4 space-y-2.5">
+            <div className="space-y-2 p-4">
               {Array.from({ length: 4 }).map((_, i) => (
-                <div key={i} className="h-11 animate-pulse rounded-lg bg-slate-100" />
+                <div key={i} className="h-8 animate-pulse rounded bg-slate-100" />
               ))}
             </div>
           ) : examControls.length === 0 ? (
-            <p className="py-8 text-center text-sm text-slate-500">
-              No exam controls configured yet.
-            </p>
+            <p className="py-8 text-center text-xs text-slate-500">No exams configured.</p>
           ) : (
-            <div className="mt-3 divide-y divide-slate-100">
-              {examControls.slice(0, 5).map((exam) => (
-                <div key={exam.examId} className="flex items-center justify-between gap-3 py-2.5">
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium text-slate-900">
-                      #{exam.serialNumber} {exam.title}
-                    </p>
-                    <p className="mt-0.5 truncate text-xs text-slate-500">
-                      {exam.courseId || 'Unassigned'} · {exam.subject} · {exam.runningDate || exam.examDate || 'No date'}
-                    </p>
-                  </div>
-                  <StatusBadge tone={examStatusToTone(exam.status)} label={exam.status} />
-                </div>
-              ))}
+            <div className="overflow-x-auto">
+              <table className={EXCEL_TABLE}>
+                <thead>
+                  <tr className={EXCEL_THEAD_ROW}>
+                    <th className={EXCEL_TH_INDEX}>#</th>
+                    <th className={EXCEL_TH}>Exam</th>
+                    <th className={EXCEL_TH}>Subject</th>
+                    <th className={EXCEL_TH}>RunningDate</th>
+                    <th className={EXCEL_TH}>Status</th>
+                  </tr>
+                </thead>
+                <tbody className={EXCEL_TBODY}>
+                  {examControls.slice(0, 6).map((exam) => (
+                    <tr key={exam.examId} className={EXCEL_TR}>
+                      <td className={EXCEL_TD_INDEX}>{exam.serialNumber}</td>
+                      <td className={`${EXCEL_TD} font-medium text-slate-900`}>
+                        <span className="block max-w-[180px] truncate">{exam.title}</span>
+                      </td>
+                      <td className={`${EXCEL_TD} text-slate-600 whitespace-nowrap`}>
+                        {exam.subject}
+                      </td>
+                      <td className={`${EXCEL_TD} font-mono text-[11px] text-slate-600 tabular-nums whitespace-nowrap`}>
+                        {exam.runningDate || exam.examDate || '—'}
+                      </td>
+                      <td className={`${EXCEL_TD} whitespace-nowrap`}>
+                        <StatusBadge tone={examStatusToTone(exam.status)} label={exam.status} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
         </section>
 
-        <section className="rounded-xl border border-slate-200 bg-white p-5">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-3.5">
-            <h2 className="font-display text-base font-semibold text-slate-900">
-              Recently Active Learners
+        <section className={EXCEL_TABLE_WRAPPER}>
+          <div className="flex items-center justify-between border-b border-slate-300 bg-slate-50 px-4 py-2.5">
+            <h2 className="font-display text-sm font-semibold text-slate-900">
+              Recent Users ({users.length})
             </h2>
             <button
               type="button"
               onClick={() => onNavigate('users')}
               className="text-xs font-medium text-indigo-600 hover:text-indigo-700"
             >
-              View All Users
+              View All
             </button>
           </div>
           {loading ? (
-            <div className="mt-4 space-y-2.5">
+            <div className="space-y-2 p-4">
               {Array.from({ length: 4 }).map((_, i) => (
-                <div key={i} className="h-11 animate-pulse rounded-lg bg-slate-100" />
+                <div key={i} className="h-8 animate-pulse rounded bg-slate-100" />
               ))}
             </div>
           ) : users.length === 0 ? (
-            <p className="py-8 text-center text-sm text-slate-500">No user records found.</p>
+            <p className="py-8 text-center text-xs text-slate-500">No users found.</p>
           ) : (
-            <div className="mt-3 divide-y divide-slate-100">
-              {users.slice(0, 5).map((u) => (
-                <div key={u.uid} className="flex items-center justify-between gap-3 py-2.5">
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium text-slate-900">
-                      {u.displayName || 'Unnamed User'}
-                    </p>
-                    <p className="mt-0.5 truncate text-xs text-slate-500">
-                      {u.email || u.phoneNumber || u.uid} · {u.authMethod}
-                    </p>
-                  </div>
-                  <span className="shrink-0 font-mono text-xs text-slate-500 tabular-nums">
-                    {formatRelativeTime(u.lastActiveAt)}
-                  </span>
-                </div>
-              ))}
+            <div className="overflow-x-auto">
+              <table className={EXCEL_TABLE}>
+                <thead>
+                  <tr className={EXCEL_THEAD_ROW}>
+                    <th className={EXCEL_TH_INDEX}>#</th>
+                    <th className={EXCEL_TH}>Learner</th>
+                    <th className={EXCEL_TH}>Auth</th>
+                    <th className={`${EXCEL_TH} text-right`}>Active</th>
+                  </tr>
+                </thead>
+                <tbody className={EXCEL_TBODY}>
+                  {users.slice(0, 6).map((u, idx) => (
+                    <tr key={u.uid} className={EXCEL_TR}>
+                      <td className={EXCEL_TD_INDEX}>{idx + 1}</td>
+                      <td className={EXCEL_TD}>
+                        <p className="max-w-[180px] truncate font-medium text-slate-900">
+                          {u.displayName || 'Unnamed'}
+                        </p>
+                        <p className="max-w-[180px] truncate font-mono text-[11px] text-slate-500">
+                          {u.email || u.phoneNumber || u.uid}
+                        </p>
+                      </td>
+                      <td className={`${EXCEL_TD} capitalize text-slate-600 whitespace-nowrap`}>
+                        {u.authMethod}
+                      </td>
+                      <td className={`${EXCEL_TD} text-right font-mono text-[11px] text-slate-500 tabular-nums whitespace-nowrap`}>
+                        {formatRelativeTime(u.lastActiveAt)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
         </section>

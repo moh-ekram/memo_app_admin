@@ -330,6 +330,7 @@ export async function fetchContentCatalog(): Promise<ContentCatalogItem[]> {
         isPublished: Boolean(data.isPublished),
         isDeleted: Boolean(data.isDeleted),
         driveFileId: inferredDriveId,
+        fileName: typeof data.fileName === 'string' && data.fileName.trim() ? data.fileName.trim() : undefined,
         sheetName: typeof data.sheetName === 'string' && data.sheetName.trim() ? data.sheetName.trim() : undefined,
         courseKey:
           typeof data.courseKey === 'string' && data.courseKey.trim()
@@ -361,6 +362,11 @@ export async function saveContentCatalogItem(
   const driveFileId =
     input.driveFileId?.trim() ||
     (cleanUrl && !cleanUrl.includes('/drive/folders/') ? (extractDriveFileId(cleanUrl) ?? '') : '');
+  const inferredFileName =
+    input.fileName?.trim() ||
+    (/\.(xlsx|xls|csv|docx|doc|rtf|txt|html?|pdf)$/i.test(input.subtitle.trim())
+      ? input.subtitle.trim()
+      : '');
   const courseKey = input.courseKey?.trim() || normalizeCourseKey(input.title || docId);
   const path = `contentCatalog/${docId}`;
   try {
@@ -376,6 +382,7 @@ export async function saveContentCatalogItem(
         isPublished: Boolean(input.isPublished),
         isDeleted: Boolean(input.isDeleted),
         driveFileId: driveFileId || null,
+        fileName: inferredFileName || null,
         sheetName: input.sheetName?.trim() || null,
         courseKey,
         splitBySheet: Boolean(input.splitBySheet),
@@ -576,21 +583,27 @@ export async function syncDriveFilesToCatalog(
         !existing.sourceUrl ||
         existing.sourceUrl.includes('/drive/folders/') ||
         existing.sourceUrl !== driveUrl ||
-        !existing.driveFileId;
+        !existing.driveFileId ||
+        !existing.fileName ||
+        existing.fileName !== file.name;
 
       if (needsUpdate) {
         const updatedItem: ContentCatalogItem = {
           ...existing,
+          subtitle: existing.subtitle || file.name,
           sourceUrl: driveUrl,
           driveFileId: file.id,
+          fileName: file.name,
           courseKey: existing.courseKey || normalizeCourseKey(existing.title),
           updatedBy: adminActor,
         };
         batch.set(
           doc(firestore, 'contentCatalog', existing.id),
           {
+            subtitle: updatedItem.subtitle,
             sourceUrl: driveUrl,
             driveFileId: file.id,
+            fileName: file.name,
             courseKey: updatedItem.courseKey,
             updatedBy: adminActor,
             updatedAt: serverTimestamp(),
@@ -613,6 +626,7 @@ export async function syncDriveFilesToCatalog(
         isPublished: true,
         isDeleted: false,
         driveFileId: file.id,
+        fileName: file.name,
         courseKey: normalizeCourseKey(cleanTitle),
         splitBySheet: false,
         sortOrder: maxSortOrder,
@@ -717,6 +731,49 @@ export async function deduplicateCatalogItems(
     return {
       mergedItems: existingItems.filter((item) => !duplicateIds.has(item.id)),
       removedCount: duplicateIds.size,
+      nextVersion,
+    };
+  } catch (error) {
+    throw formatFirestoreError(error, OperationType.DELETE, 'contentCatalog', getCurrentUser());
+  }
+}
+
+export async function removeBrokenFolderCatalogItems(
+  type: ContentCatalogType,
+  existingItems: ContentCatalogItem[],
+  adminUid: string
+): Promise<{
+  mergedItems: ContentCatalogItem[];
+  removedCount: number;
+  nextVersion: number | null;
+}> {
+  const firestore = requireDb();
+  const brokenIds = new Set(
+    existingItems
+      .filter(
+        (item) =>
+          item.type === type &&
+          !item.driveFileId &&
+          item.sourceUrl.includes('/drive/folders/')
+      )
+      .map((item) => item.id)
+  );
+
+  if (brokenIds.size === 0) {
+    return { mergedItems: existingItems, removedCount: 0, nextVersion: null };
+  }
+
+  const batch = writeBatch(firestore);
+  brokenIds.forEach((docId) => {
+    batch.delete(doc(firestore, 'contentCatalog', docId));
+  });
+
+  try {
+    await batch.commit();
+    const nextVersion = await bumpCatalogVersion(adminUid);
+    return {
+      mergedItems: existingItems.filter((item) => !brokenIds.has(item.id)),
+      removedCount: brokenIds.size,
       nextVersion,
     };
   } catch (error) {
@@ -1059,6 +1116,8 @@ export async function fetchExamCourseCatalog(): Promise<ExamCourseCatalogItem[]>
         subtitle: String(data.subtitle ?? ''),
         description: String(data.description ?? ''),
         sourceUrl: String(data.sourceUrl ?? ''),
+        driveFileId: typeof data.driveFileId === 'string' && data.driveFileId.trim() ? data.driveFileId.trim() : undefined,
+        fileName: typeof data.fileName === 'string' && data.fileName.trim() ? data.fileName.trim() : undefined,
         isPublished: Boolean(data.isPublished),
         defaultEnrolled: Boolean(data.defaultEnrolled),
         sortOrder: typeof data.sortOrder === 'number' ? data.sortOrder : 0,
@@ -1082,6 +1141,10 @@ export async function saveExamCourse(
   if (!docId) {
     throw new Error('Course ID is required.');
   }
+  const cleanUrl = input.sourceUrl.trim();
+  const driveFileId =
+    input.driveFileId?.trim() ||
+    (cleanUrl && !cleanUrl.includes('/drive/folders/') ? (extractDriveFileId(cleanUrl) ?? '') : '');
   const path = `examCourseCatalog/${docId}`;
   try {
     await setDoc(
@@ -1091,7 +1154,9 @@ export async function saveExamCourse(
         title: input.title.trim(),
         subtitle: input.subtitle.trim(),
         description: input.description.trim(),
-        sourceUrl: input.sourceUrl.trim(),
+        sourceUrl: cleanUrl,
+        driveFileId: driveFileId || null,
+        fileName: input.fileName?.trim() || null,
         isPublished: Boolean(input.isPublished),
         defaultEnrolled: Boolean(input.defaultEnrolled),
         sortOrder: Number.isFinite(input.sortOrder) ? input.sortOrder : 0,
@@ -1192,6 +1257,20 @@ export async function fetchExamControls(): Promise<ExamControlItem[]> {
         examDate,
         startTime: String(data.startTime ?? ''),
         endTime: String(data.endTime ?? ''),
+        durationMinutes:
+          typeof data.durationMinutes === 'number'
+            ? data.durationMinutes
+            : typeof data.duration === 'number'
+              ? data.duration
+              : undefined,
+        marksPerQuestion:
+          typeof data.marksPerQuestion === 'number' ? data.marksPerQuestion : undefined,
+        negativeMark: typeof data.negativeMark === 'number' ? data.negativeMark : undefined,
+        sheetName:
+          typeof data.sheetName === 'string' && data.sheetName.trim()
+            ? data.sheetName.trim()
+            : undefined,
+        questionCount: typeof data.questionCount === 'number' ? data.questionCount : undefined,
         syllabus: String(data.syllabus ?? ''),
         isPublished: typeof data.isPublished === 'boolean' ? data.isPublished : true,
         updatedBy: data.updatedBy ? String(data.updatedBy) : undefined,
@@ -1236,6 +1315,27 @@ export async function saveExamControl(
         examDate: cleanRunningDate,
         startTime: input.startTime.trim(),
         endTime: input.endTime.trim(),
+        durationMinutes:
+          typeof input.durationMinutes === 'number' && Number.isFinite(input.durationMinutes)
+            ? input.durationMinutes
+            : 30,
+        duration:
+          typeof input.durationMinutes === 'number' && Number.isFinite(input.durationMinutes)
+            ? input.durationMinutes
+            : 30,
+        marksPerQuestion:
+          typeof input.marksPerQuestion === 'number' && Number.isFinite(input.marksPerQuestion)
+            ? input.marksPerQuestion
+            : 1,
+        negativeMark:
+          typeof input.negativeMark === 'number' && Number.isFinite(input.negativeMark)
+            ? input.negativeMark
+            : 0,
+        sheetName: input.sheetName?.trim() || null,
+        questionCount:
+          typeof input.questionCount === 'number' && Number.isFinite(input.questionCount)
+            ? input.questionCount
+            : null,
         syllabus: input.syllabus.trim(),
         isPublished: Boolean(input.isPublished),
         updatedBy: adminEmail,
@@ -1350,6 +1450,12 @@ export async function importParsedExamWorkbook(
     parsedCourses.forEach((course) => {
       const cid = sanitizeDocId(course.courseId);
       if (!cid) return;
+      const cleanUrl = course.sourceUrl.trim();
+      const driveFileId =
+        course.driveFileId?.trim() ||
+        (cleanUrl && !cleanUrl.includes('/drive/folders/')
+          ? (extractDriveFileId(cleanUrl) ?? '')
+          : '');
       batch.set(
         doc(firestore, 'examCourseCatalog', cid),
         {
@@ -1357,7 +1463,9 @@ export async function importParsedExamWorkbook(
           title: course.title.trim(),
           subtitle: course.subtitle.trim(),
           description: course.description.trim(),
-          sourceUrl: course.sourceUrl.trim(),
+          sourceUrl: cleanUrl,
+          driveFileId: driveFileId || null,
+          fileName: course.fileName?.trim() || null,
           isPublished: Boolean(course.isPublished),
           defaultEnrolled: Boolean(course.defaultEnrolled),
           sortOrder: Number.isFinite(course.sortOrder) ? course.sortOrder : 1,
@@ -1389,6 +1497,27 @@ export async function importParsedExamWorkbook(
           examDate: cleanRunningDate,
           startTime: exam.startTime.trim(),
           endTime: exam.endTime.trim(),
+          durationMinutes:
+            typeof exam.durationMinutes === 'number' && Number.isFinite(exam.durationMinutes)
+              ? exam.durationMinutes
+              : 30,
+          duration:
+            typeof exam.durationMinutes === 'number' && Number.isFinite(exam.durationMinutes)
+              ? exam.durationMinutes
+              : 30,
+          marksPerQuestion:
+            typeof exam.marksPerQuestion === 'number' && Number.isFinite(exam.marksPerQuestion)
+              ? exam.marksPerQuestion
+              : 1,
+          negativeMark:
+            typeof exam.negativeMark === 'number' && Number.isFinite(exam.negativeMark)
+              ? exam.negativeMark
+              : 0,
+          sheetName: exam.sheetName?.trim() || null,
+          questionCount:
+            typeof exam.questionCount === 'number' && Number.isFinite(exam.questionCount)
+              ? exam.questionCount
+              : null,
           syllabus: exam.syllabus.trim(),
           isPublished: Boolean(exam.isPublished),
           updatedBy: adminEmail,
@@ -1522,16 +1651,97 @@ function normalizeExtraSources(raw: unknown): ExtraSourceItem[] {
     });
 }
 
+const SOURCES_CACHE_KEY = 'memorizer_admin_drive_sources_v1';
+
+export function readCachedContentSources(): ContentSourcesConfig | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(SOURCES_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ContentSourcesConfig>;
+    return {
+      coursesDriveUrl:
+        typeof parsed.coursesDriveUrl === 'string'
+          ? parsed.coursesDriveUrl
+          : DEFAULT_CONTENT_SOURCES.coursesDriveUrl,
+      questionBankDriveUrl:
+        typeof parsed.questionBankDriveUrl === 'string'
+          ? parsed.questionBankDriveUrl
+          : DEFAULT_CONTENT_SOURCES.questionBankDriveUrl,
+      booksDriveUrl:
+        typeof parsed.booksDriveUrl === 'string'
+          ? parsed.booksDriveUrl
+          : DEFAULT_CONTENT_SOURCES.booksDriveUrl,
+      apkUploadDriveUrl:
+        typeof parsed.apkUploadDriveUrl === 'string'
+          ? parsed.apkUploadDriveUrl
+          : DEFAULT_CONTENT_SOURCES.apkUploadDriveUrl,
+      articlesSourceUrl:
+        typeof parsed.articlesSourceUrl === 'string' ? parsed.articlesSourceUrl : '',
+      examsSourceUrl: typeof parsed.examsSourceUrl === 'string' ? parsed.examsSourceUrl : '',
+      extraSources: normalizeExtraSources(parsed.extraSources),
+      catalogVersion: typeof parsed.catalogVersion === 'number' ? parsed.catalogVersion : 1,
+      existsInFirestore: Boolean(parsed.existsInFirestore),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function writeCachedContentSources(sources: ContentSourcesConfig): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const serializable = {
+      coursesDriveUrl: sources.coursesDriveUrl,
+      questionBankDriveUrl: sources.questionBankDriveUrl,
+      booksDriveUrl: sources.booksDriveUrl,
+      apkUploadDriveUrl: sources.apkUploadDriveUrl,
+      articlesSourceUrl: sources.articlesSourceUrl,
+      examsSourceUrl: sources.examsSourceUrl,
+      extraSources: sources.extraSources,
+      catalogVersion: sources.catalogVersion,
+      existsInFirestore: Boolean(sources.existsInFirestore),
+    };
+    window.localStorage.setItem(SOURCES_CACHE_KEY, JSON.stringify(serializable));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function getCategorySourceUrls(
+  sources: ContentSourcesConfig,
+  category: ExtraSourceCategory
+): string[] {
+  const primaryMap: Record<ExtraSourceCategory, string> = {
+    course: sources.coursesDriveUrl,
+    qb: sources.questionBankDriveUrl,
+    book: sources.booksDriveUrl,
+    article: sources.articlesSourceUrl,
+    exam: sources.examsSourceUrl,
+  };
+  const urls: string[] = [];
+  const primary = primaryMap[category]?.trim();
+  if (primary) urls.push(primary);
+  sources.extraSources
+    .filter((ex) => ex.isActive && ex.category === category && ex.url.trim())
+    .forEach((ex) => {
+      const u = ex.url.trim();
+      if (!urls.includes(u)) urls.push(u);
+    });
+  return urls;
+}
+
 export async function fetchContentSources(): Promise<ContentSourcesConfig> {
   const firestore = requireDb();
   const path = 'appConfig/sources';
   try {
     const snap = await getDoc(doc(firestore, 'appConfig', 'sources'));
     if (!snap.exists()) {
-      return { ...DEFAULT_CONTENT_SOURCES, existsInFirestore: false };
+      const cached = readCachedContentSources();
+      return cached ? { ...cached, existsInFirestore: false } : { ...DEFAULT_CONTENT_SOURCES, existsInFirestore: false };
     }
     const data = snap.data();
-    return {
+    const resolved: ContentSourcesConfig = {
       coursesDriveUrl:
         typeof data.coursesDriveUrl === 'string'
           ? data.coursesDriveUrl
@@ -1561,6 +1771,8 @@ export async function fetchContentSources(): Promise<ContentSourcesConfig> {
       updatedBy: data.updatedBy ? String(data.updatedBy) : undefined,
       updatedAt: data.updatedAt ?? null,
     };
+    writeCachedContentSources(resolved);
+    return resolved;
   } catch (error) {
     throw formatFirestoreError(error, OperationType.GET, path, getCurrentUser());
   }
@@ -1600,28 +1812,65 @@ export async function saveContentSources(
 
     const updatedSnap = await getDoc(doc(firestore, 'appConfig', 'sources'));
     const nextVer = updatedSnap.data()?.catalogVersion;
-    return typeof nextVer === 'number' ? nextVer : sources.catalogVersion + 1;
+    const finalVersion = typeof nextVer === 'number' ? nextVer : sources.catalogVersion + 1;
+    writeCachedContentSources({
+      ...sources,
+      extraSources: cleanExtras,
+      catalogVersion: finalVersion,
+      existsInFirestore: true,
+    });
+    return finalVersion;
   } catch (error) {
     throw formatFirestoreError(error, OperationType.WRITE, path, getCurrentUser());
   }
 }
 
-export async function initializeDefaultSources(adminUid: string): Promise<ContentSourcesConfig> {
+export async function initializeDefaultSources(
+  adminUid: string,
+  forceReset = false
+): Promise<ContentSourcesConfig> {
   const firestore = requireDb();
   const path = 'appConfig/sources';
   try {
     const existingSnap = await getDoc(doc(firestore, 'appConfig', 'sources'));
-    const hasVersion = typeof existingSnap.data()?.catalogVersion === 'number';
+    const existingData = existingSnap.exists() ? existingSnap.data() : {};
+    const hasVersion = typeof existingData?.catalogVersion === 'number';
+
+    const pickPreservedOrDefault = (current: unknown, fallback: string): string => {
+      if (forceReset) return fallback;
+      return typeof current === 'string' && current.trim() ? current.trim() : fallback;
+    };
+
+    const existingExtras = forceReset ? [] : normalizeExtraSources(existingData?.extraSources);
+
     await setDoc(
       doc(firestore, 'appConfig', 'sources'),
       {
-        coursesDriveUrl: DEFAULT_CONTENT_SOURCES.coursesDriveUrl,
-        questionBankDriveUrl: DEFAULT_CONTENT_SOURCES.questionBankDriveUrl,
-        booksDriveUrl: DEFAULT_CONTENT_SOURCES.booksDriveUrl,
-        apkUploadDriveUrl: DEFAULT_CONTENT_SOURCES.apkUploadDriveUrl,
-        articlesSourceUrl: DEFAULT_CONTENT_SOURCES.articlesSourceUrl,
-        examsSourceUrl: DEFAULT_CONTENT_SOURCES.examsSourceUrl,
-        extraSources: [],
+        coursesDriveUrl: pickPreservedOrDefault(
+          existingData?.coursesDriveUrl,
+          DEFAULT_CONTENT_SOURCES.coursesDriveUrl
+        ),
+        questionBankDriveUrl: pickPreservedOrDefault(
+          existingData?.questionBankDriveUrl,
+          DEFAULT_CONTENT_SOURCES.questionBankDriveUrl
+        ),
+        booksDriveUrl: pickPreservedOrDefault(
+          existingData?.booksDriveUrl,
+          DEFAULT_CONTENT_SOURCES.booksDriveUrl
+        ),
+        apkUploadDriveUrl: pickPreservedOrDefault(
+          existingData?.apkUploadDriveUrl,
+          DEFAULT_CONTENT_SOURCES.apkUploadDriveUrl
+        ),
+        articlesSourceUrl: pickPreservedOrDefault(
+          existingData?.articlesSourceUrl,
+          DEFAULT_CONTENT_SOURCES.articlesSourceUrl
+        ),
+        examsSourceUrl: pickPreservedOrDefault(
+          existingData?.examsSourceUrl,
+          DEFAULT_CONTENT_SOURCES.examsSourceUrl
+        ),
+        extraSources: existingExtras,
         catalogVersion: hasVersion ? increment(1) : 1,
         updatedBy: adminUid,
         updatedAt: serverTimestamp(),

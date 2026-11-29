@@ -25,6 +25,17 @@ import type {
   UserCourseProgress,
   UserProfile,
 } from '../../types/memorizer';
+import {
+  EXCEL_TABLE,
+  EXCEL_TABLE_WRAPPER,
+  EXCEL_TBODY,
+  EXCEL_TD,
+  EXCEL_TD_INDEX,
+  EXCEL_TH,
+  EXCEL_TH_INDEX,
+  EXCEL_THEAD_ROW,
+  EXCEL_TR,
+} from '../../utils/excelStyles';
 import { formatDateTime, formatRelativeTime, isPrimaryAdminEmail } from '../../utils/firestore';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { StatusBadge } from '../StatusBadge';
@@ -275,60 +286,62 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
         </div>
       </div>
 
-      {/* Desktop Table */}
-      <div className="hidden overflow-hidden rounded-xl border border-slate-200 bg-white lg:block">
+      {/* Excel-Style Users Table (responsive horizontal scroll across viewports) */}
+      <div className={EXCEL_TABLE_WRAPPER}>
         <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left text-sm">
+          <table className={EXCEL_TABLE}>
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50/80 text-xs font-medium text-slate-500">
-                <th className="px-4 py-3">User</th>
-                <th className="px-4 py-3">Auth · Status</th>
-                <th className="px-4 py-3 text-right">Goal</th>
-                <th className="px-4 py-3">Target Exam</th>
-                <th className="px-4 py-3 text-right">Last Active</th>
-                <th className="px-4 py-3 text-right">Actions</th>
+              <tr className={EXCEL_THEAD_ROW}>
+                <th className={EXCEL_TH_INDEX}>#</th>
+                <th className={EXCEL_TH}>User</th>
+                <th className={EXCEL_TH}>Auth · Status</th>
+                <th className={`${EXCEL_TH} text-right`}>Goal</th>
+                <th className={EXCEL_TH}>Target Exam</th>
+                <th className={`${EXCEL_TH} text-right`}>Last Active</th>
+                <th className={`${EXCEL_TH} text-right`}>Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className={EXCEL_TBODY}>
               {loading ? (
                 Array.from({ length: 6 }).map((_, i) => (
                   <tr key={i}>
-                    <td colSpan={6} className="px-4 py-3.5">
+                    <td colSpan={7} className="px-4 py-3">
                       <div className="h-6 animate-pulse rounded bg-slate-100" />
                     </td>
                   </tr>
                 ))
               ) : filteredUsers.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-12 text-center text-sm text-slate-500">
-                    No users match the current search or filter.
+                  <td colSpan={7} className="px-4 py-10 text-center text-xs text-slate-500">
+                    No users match your filter.
                   </td>
                 </tr>
               ) : (
-                filteredUsers.map((u) => {
+                filteredUsers.map((u, idx) => {
                   const isPrimary = isPrimaryAdminEmail(u.email);
                   const isAdminUser = u.isAdmin || u.role === 'admin';
                   const busy = busyUid === u.uid;
 
                   return (
-                    <tr key={u.uid} className="transition-colors hover:bg-slate-50/70">
-                      <td className="px-4 py-3">
+                    <tr key={u.uid} className={EXCEL_TR}>
+                      <td className={EXCEL_TD_INDEX}>{idx + 1}</td>
+                      <td className={EXCEL_TD}>
                         <div className="min-w-0">
                           <p className="truncate font-medium text-slate-900">
                             {u.displayName || 'Unnamed User'}
                           </p>
-                          <p className="truncate text-xs text-slate-500">
+                          <p className="truncate font-mono text-[11px] text-slate-500">
                             {u.email || u.phoneNumber || u.uid}
                           </p>
                         </div>
                       </td>
-                      <td className="px-4 py-3">
+                      <td className={EXCEL_TD}>
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-xs capitalize text-slate-600">{u.authMethod}</span>
+                          <span className="capitalize text-slate-600">{u.authMethod}</span>
                           {isAdminUser && (
                             <StatusBadge
                               tone="admin"
-                              label={isPrimary ? 'Primary Admin' : 'Admin'}
+                              label={isPrimary ? 'Primary' : 'Admin'}
                             />
                           )}
                           <StatusBadge
@@ -337,38 +350,37 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
                           />
                         </div>
                       </td>
-                      <td className="px-4 py-3 text-right font-mono text-xs text-slate-700 tabular-nums">
-                        {u.dailyWordGoal}/day
+                      <td className={`${EXCEL_TD} text-right font-mono text-slate-700 tabular-nums whitespace-nowrap`}>
+                        {u.dailyWordGoal}/d
                       </td>
-                      <td className="px-4 py-3 text-xs text-slate-600">
-                        <span className="block max-w-[160px] truncate">
+                      <td className={EXCEL_TD}>
+                        <span className="block max-w-[150px] truncate text-slate-600">
                           {u.targetExam || '—'}
                         </span>
                       </td>
-                      <td className="px-4 py-3 text-right font-mono text-xs text-slate-500 tabular-nums">
+                      <td className={`${EXCEL_TD} text-right font-mono text-[11px] text-slate-500 tabular-nums whitespace-nowrap`}>
                         {formatRelativeTime(u.lastActiveAt)}
                       </td>
-                      <td className="px-4 py-3">
+                      <td className={`${EXCEL_TD} whitespace-nowrap`}>
                         <div className="flex items-center justify-end gap-1">
                           <button
                             type="button"
                             disabled={busy || isPrimary}
                             onClick={() => handleToggleSuspend(u)}
-                            className={`inline-flex min-h-[32px] items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-35 whitespace-nowrap ${
+                            className={`inline-flex h-7 items-center gap-1 rounded border px-2 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-35 whitespace-nowrap ${
                               u.isSuspended
                                 ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
                                 : 'border-slate-200 bg-white text-amber-700 hover:bg-amber-50'
                             }`}
-                            title={isPrimary ? 'Primary admin protected' : undefined}
                           >
                             {u.isSuspended ? (
                               <>
-                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                <CheckCircle2 className="h-3 w-3" />
                                 Activate
                               </>
                             ) : (
                               <>
-                                <Ban className="h-3.5 w-3.5" />
+                                <Ban className="h-3 w-3" />
                                 Suspend
                               </>
                             )}
@@ -378,18 +390,17 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
                             type="button"
                             disabled={busy || (isPrimary && isAdminUser)}
                             onClick={() => handleToggleAdmin(u)}
-                            className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 disabled:cursor-not-allowed disabled:opacity-35 whitespace-nowrap"
-                            title={isPrimary ? 'Primary admin protected' : undefined}
+                            className="inline-flex h-7 items-center gap-1 rounded border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 disabled:cursor-not-allowed disabled:opacity-35 whitespace-nowrap"
                           >
                             {isAdminUser ? (
                               <>
-                                <ShieldOff className="h-3.5 w-3.5" />
-                                Remove Admin
+                                <ShieldOff className="h-3 w-3" />
+                                Demote
                               </>
                             ) : (
                               <>
-                                <Shield className="h-3.5 w-3.5" />
-                                Make Admin
+                                <Shield className="h-3 w-3" />
+                                Admin
                               </>
                             )}
                           </button>
@@ -397,18 +408,16 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
                           <button
                             type="button"
                             onClick={() => openActivityDrawer(u)}
-                            className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-                            title="View Activity"
+                            className="inline-flex h-7 items-center gap-1 rounded border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                           >
-                            <Activity className="h-3.5 w-3.5 text-indigo-600" />
+                            <Activity className="h-3 w-3 text-indigo-600" />
                             Activity
                           </button>
 
                           <button
                             type="button"
                             onClick={() => openEditModal(u)}
-                            className="inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-                            title="Edit goal & target exam"
+                            className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-white text-slate-500 hover:bg-slate-100 hover:text-slate-900"
                             aria-label={`Edit ${u.displayName || u.email}`}
                           >
                             <Pencil className="h-3.5 w-3.5" />
@@ -418,8 +427,7 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
                             type="button"
                             disabled={busy || isPrimary}
                             onClick={() => setDeletingUser(u)}
-                            className="inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-35"
-                            title={isPrimary ? 'Primary admin protected' : 'Delete user record'}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-white text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-35"
                             aria-label="Delete user"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -433,102 +441,6 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
             </tbody>
           </table>
         </div>
-      </div>
-
-      {/* Mobile & Tablet Cards */}
-      <div className="grid grid-cols-1 gap-3 lg:hidden">
-        {loading ? (
-          Array.from({ length: 4 }).map((_, i) => (
-            <div key={i} className="h-36 animate-pulse rounded-xl border border-slate-200 bg-white p-4" />
-          ))
-        ) : filteredUsers.length === 0 ? (
-          <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
-            No users match the current search or filter.
-          </div>
-        ) : (
-          filteredUsers.map((u) => {
-            const isPrimary = isPrimaryAdminEmail(u.email);
-            const isAdminUser = u.isAdmin || u.role === 'admin';
-            const busy = busyUid === u.uid;
-
-            return (
-              <div key={u.uid} className="rounded-xl border border-slate-200 bg-white p-4">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-semibold text-slate-900">
-                      {u.displayName || 'Unnamed User'}
-                    </p>
-                    <p className="mt-0.5 truncate text-xs text-slate-500">
-                      {u.email || u.phoneNumber || u.uid}
-                    </p>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {isAdminUser && (
-                      <StatusBadge tone="admin" label={isPrimary ? 'Primary' : 'Admin'} />
-                    )}
-                    <StatusBadge
-                      tone={u.isSuspended ? 'suspended' : 'published'}
-                      label={u.isSuspended ? 'Suspended' : 'Active'}
-                    />
-                  </div>
-                </div>
-
-                <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
-                  <span className="capitalize">{u.authMethod}</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono tabular-nums">{u.dailyWordGoal} words/day</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{u.targetExam || 'No target exam'}</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono tabular-nums">{formatRelativeTime(u.lastActiveAt)}</span>
-                </div>
-
-                <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
-                  <button
-                    type="button"
-                    onClick={() => openActivityDrawer(u)}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    <Activity className="h-3.5 w-3.5 text-indigo-600" />
-                    Activity
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openEditModal(u)}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy || (isPrimary && isAdminUser)}
-                    onClick={() => handleToggleAdmin(u)}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
-                  >
-                    {isAdminUser ? 'Remove Admin' : 'Make Admin'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy || isPrimary}
-                    onClick={() => handleToggleSuspend(u)}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
-                  >
-                    {u.isSuspended ? 'Activate' : 'Suspend'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy || isPrimary}
-                    onClick={() => setDeletingUser(u)}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:opacity-40"
-                  >
-                    Delete
-                  </button>
-                </div>
-              </div>
-            );
-          })
-        )}
       </div>
 
       {/* Edit Goal & Target Exam Modal */}
@@ -658,169 +570,186 @@ export function UsersView({ loading, users, onUsersChange }: UsersViewProps) {
 
               {/* Enrollments */}
               <section>
-                <div className="flex items-center justify-between">
+                <div className="mb-2 flex items-center justify-between">
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                    Exam Enrollments
+                    Exam Enrollments ({enrollments.length})
                   </h4>
-                  <span className="font-mono text-xs text-slate-400 tabular-nums">
-                    {enrollments.length}
-                  </span>
                 </div>
                 {activityLoading ? (
-                  <div className="mt-3 space-y-2">
-                    <div className="h-12 animate-pulse rounded-lg bg-slate-100" />
-                    <div className="h-12 animate-pulse rounded-lg bg-slate-100" />
-                  </div>
+                  <div className="h-12 animate-pulse rounded bg-slate-100" />
                 ) : enrollments.length === 0 ? (
-                  <p className="mt-3 rounded-lg border border-dashed border-slate-200 py-5 text-center text-xs text-slate-500">
-                    No exam enrollments recorded.
+                  <p className="rounded-lg border border-slate-200 py-4 text-center text-xs text-slate-500">
+                    None recorded.
                   </p>
                 ) : (
-                  <div className="mt-3 divide-y divide-slate-100 rounded-lg border border-slate-200">
-                    {enrollments.map((enr) => (
-                      <div
-                        key={enr.id}
-                        className="flex items-center justify-between gap-3 px-3.5 py-2.5"
-                      >
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-medium text-slate-900">
-                            {enr.title}
-                          </p>
-                          <p className="truncate font-mono text-[11px] text-slate-500">
-                            {enr.id} · {formatDateTime(enr.updatedAt)}
-                          </p>
-                        </div>
-                        <StatusBadge
-                          tone={enr.isEnrolled ? 'published' : 'archive'}
-                          label={enr.isEnrolled ? 'Enrolled' : 'Unenrolled'}
-                        />
-                      </div>
-                    ))}
+                  <div className={EXCEL_TABLE_WRAPPER}>
+                    <table className={EXCEL_TABLE}>
+                      <thead>
+                        <tr className={EXCEL_THEAD_ROW}>
+                          <th className={EXCEL_TH_INDEX}>#</th>
+                          <th className={EXCEL_TH}>Course</th>
+                          <th className={EXCEL_TH}>Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className={EXCEL_TBODY}>
+                        {enrollments.map((enr, idx) => (
+                          <tr key={enr.id} className={EXCEL_TR}>
+                            <td className={EXCEL_TD_INDEX}>{idx + 1}</td>
+                            <td className={EXCEL_TD}>
+                              <p className="truncate font-medium text-slate-900">{enr.title}</p>
+                              <p className="truncate font-mono text-[11px] text-slate-500">
+                                {enr.id} · {formatDateTime(enr.updatedAt)}
+                              </p>
+                            </td>
+                            <td className={`${EXCEL_TD} whitespace-nowrap`}>
+                              <StatusBadge
+                                tone={enr.isEnrolled ? 'published' : 'archive'}
+                                label={enr.isEnrolled ? 'Enrolled' : 'Unenrolled'}
+                              />
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 )}
               </section>
 
               {/* Enrolled Courses */}
               <section>
-                <div className="flex items-center justify-between">
+                <div className="mb-2 flex items-center justify-between">
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                    Enrolled Courses
+                    Courses ({userCourses.length})
                   </h4>
-                  <span className="font-mono text-xs text-slate-400 tabular-nums">
-                    {userCourses.length}
-                  </span>
                 </div>
                 {activityLoading ? (
-                  <div className="mt-3 space-y-2">
-                    <div className="h-10 animate-pulse rounded-lg bg-slate-100" />
-                  </div>
+                  <div className="h-10 animate-pulse rounded bg-slate-100" />
                 ) : userCourses.length === 0 ? (
-                  <p className="mt-3 rounded-lg border border-dashed border-slate-200 py-4 text-center text-xs text-slate-500">
-                    No vocabulary courses synced.
+                  <p className="rounded-lg border border-slate-200 py-4 text-center text-xs text-slate-500">
+                    None synced.
                   </p>
                 ) : (
-                  <div className="mt-3 divide-y divide-slate-100 rounded-lg border border-slate-200">
-                    {userCourses.map((c) => (
-                      <div key={c.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-medium text-slate-900">{c.title}</p>
-                          <p className="truncate font-mono text-[11px] text-slate-500">
-                            {c.id} · {formatDateTime(c.updatedAt || c.createdAt)}
-                          </p>
-                        </div>
-                      </div>
-                    ))}
+                  <div className={EXCEL_TABLE_WRAPPER}>
+                    <table className={EXCEL_TABLE}>
+                      <thead>
+                        <tr className={EXCEL_THEAD_ROW}>
+                          <th className={EXCEL_TH_INDEX}>#</th>
+                          <th className={EXCEL_TH}>Title</th>
+                          <th className={`${EXCEL_TH} text-right`}>Updated</th>
+                        </tr>
+                      </thead>
+                      <tbody className={EXCEL_TBODY}>
+                        {userCourses.map((c, idx) => (
+                          <tr key={c.id} className={EXCEL_TR}>
+                            <td className={EXCEL_TD_INDEX}>{idx + 1}</td>
+                            <td className={`${EXCEL_TD} font-medium text-slate-900`}>{c.title}</td>
+                            <td className={`${EXCEL_TD} text-right font-mono text-[11px] text-slate-500 tabular-nums whitespace-nowrap`}>
+                              {formatDateTime(c.updatedAt || c.createdAt)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 )}
               </section>
 
               {/* E-Books Progress */}
               <section>
-                <div className="flex items-center justify-between">
+                <div className="mb-2 flex items-center justify-between">
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                    E-Books Opened
+                    Books ({userBooks.length})
                   </h4>
-                  <span className="font-mono text-xs text-slate-400 tabular-nums">
-                    {userBooks.length}
-                  </span>
                 </div>
                 {activityLoading ? (
-                  <div className="mt-3 space-y-2">
-                    <div className="h-10 animate-pulse rounded-lg bg-slate-100" />
-                  </div>
+                  <div className="h-10 animate-pulse rounded bg-slate-100" />
                 ) : userBooks.length === 0 ? (
-                  <p className="mt-3 rounded-lg border border-dashed border-slate-200 py-4 text-center text-xs text-slate-500">
-                    No e-book reading progress synced.
+                  <p className="rounded-lg border border-slate-200 py-4 text-center text-xs text-slate-500">
+                    None synced.
                   </p>
                 ) : (
-                  <div className="mt-3 divide-y divide-slate-100 rounded-lg border border-slate-200">
-                    {userBooks.map((b) => {
-                      const pct =
-                        b.totalPages > 0
-                          ? Math.min(100, Math.round((b.lastReadPage / b.totalPages) * 1000) / 10)
-                          : 0;
-                      return (
-                        <div key={b.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-                          <div className="min-w-0">
-                            <p className="truncate text-sm font-medium text-slate-900">{b.title}</p>
-                            <p className="truncate font-mono text-[11px] text-slate-500">
-                              Page {b.lastReadPage}/{b.totalPages || '—'} · {formatDateTime(b.updatedAt)}
-                            </p>
-                          </div>
-                          <span className="font-mono text-xs font-semibold text-indigo-700 tabular-nums">
-                            {pct}%
-                          </span>
-                        </div>
-                      );
-                    })}
+                  <div className={EXCEL_TABLE_WRAPPER}>
+                    <table className={EXCEL_TABLE}>
+                      <thead>
+                        <tr className={EXCEL_THEAD_ROW}>
+                          <th className={EXCEL_TH_INDEX}>#</th>
+                          <th className={EXCEL_TH}>Book</th>
+                          <th className={`${EXCEL_TH} text-right`}>Page</th>
+                          <th className={`${EXCEL_TH} text-right`}>%</th>
+                        </tr>
+                      </thead>
+                      <tbody className={EXCEL_TBODY}>
+                        {userBooks.map((b, idx) => {
+                          const pct =
+                            b.totalPages > 0
+                              ? Math.min(100, Math.round((b.lastReadPage / b.totalPages) * 1000) / 10)
+                              : 0;
+                          return (
+                            <tr key={b.id} className={EXCEL_TR}>
+                              <td className={EXCEL_TD_INDEX}>{idx + 1}</td>
+                              <td className={`${EXCEL_TD} font-medium text-slate-900`}>{b.title}</td>
+                              <td className={`${EXCEL_TD} text-right font-mono text-[11px] text-slate-600 tabular-nums`}>
+                                {b.lastReadPage}/{b.totalPages || '—'}
+                              </td>
+                              <td className={`${EXCEL_TD} text-right font-mono font-semibold text-indigo-700 tabular-nums`}>
+                                {pct}%
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
                   </div>
                 )}
               </section>
 
               {/* Exam Attempts */}
               <section>
-                <div className="flex items-center justify-between">
+                <div className="mb-2 flex items-center justify-between">
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                    Exam Attempts
+                    Exam Attempts ({attempts.length})
                   </h4>
-                  <span className="font-mono text-xs text-slate-400 tabular-nums">
-                    {attempts.length}
-                  </span>
                 </div>
                 {activityLoading ? (
-                  <div className="mt-3 space-y-2">
-                    <div className="h-14 animate-pulse rounded-lg bg-slate-100" />
-                    <div className="h-14 animate-pulse rounded-lg bg-slate-100" />
-                  </div>
+                  <div className="h-14 animate-pulse rounded bg-slate-100" />
                 ) : attempts.length === 0 ? (
-                  <p className="mt-3 rounded-lg border border-dashed border-slate-200 py-5 text-center text-xs text-slate-500">
-                    No exam attempts recorded.
+                  <p className="rounded-lg border border-slate-200 py-4 text-center text-xs text-slate-500">
+                    None recorded.
                   </p>
                 ) : (
-                  <div className="mt-3 divide-y divide-slate-100 rounded-lg border border-slate-200">
-                    {attempts.map((att) => (
-                      <div
-                        key={att.id}
-                        className="flex items-center justify-between gap-3 px-3.5 py-3"
-                      >
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-medium text-slate-900">
-                            {att.examTitle}
-                          </p>
-                          <p className="mt-0.5 text-xs text-slate-500">
-                            <span className="font-mono tabular-nums">
+                  <div className={EXCEL_TABLE_WRAPPER}>
+                    <table className={EXCEL_TABLE}>
+                      <thead>
+                        <tr className={EXCEL_THEAD_ROW}>
+                          <th className={EXCEL_TH_INDEX}>#</th>
+                          <th className={EXCEL_TH}>Exam</th>
+                          <th className={`${EXCEL_TH} text-right`}>Marks</th>
+                          <th className={EXCEL_TH}>Result</th>
+                        </tr>
+                      </thead>
+                      <tbody className={EXCEL_TBODY}>
+                        {attempts.map((att, idx) => (
+                          <tr key={att.id} className={EXCEL_TR}>
+                            <td className={EXCEL_TD_INDEX}>{idx + 1}</td>
+                            <td className={EXCEL_TD}>
+                              <p className="truncate font-medium text-slate-900">{att.examTitle}</p>
+                              <p className="font-mono text-[11px] text-slate-500">
+                                {formatDateTime(att.attemptedAt)}
+                              </p>
+                            </td>
+                            <td className={`${EXCEL_TD} text-right font-mono tabular-nums whitespace-nowrap`}>
                               {att.obtainedMarks}/{att.totalMarks}
-                            </span>{' '}
-                            · {att.isRunningAttempt ? 'Running exam' : 'Practice'} ·{' '}
-                            {formatDateTime(att.attemptedAt)}
-                          </p>
-                        </div>
-                        <StatusBadge
-                          tone={att.passed ? 'passed' : 'failed'}
-                          label={att.passed ? 'Passed' : 'Failed'}
-                        />
-                      </div>
-                    ))}
+                            </td>
+                            <td className={`${EXCEL_TD} whitespace-nowrap`}>
+                              <StatusBadge
+                                tone={att.passed ? 'passed' : 'failed'}
+                                label={att.passed ? 'Passed' : 'Failed'}
+                              />
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 )}
               </section>

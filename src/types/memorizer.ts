@@ -70,6 +70,7 @@ export interface ContentCatalogItem {
   isPublished: boolean;
   isDeleted?: boolean;
   driveFileId?: string;
+  fileName?: string;
   sheetName?: string;
   courseKey?: string;
   splitBySheet?: boolean;
@@ -163,11 +164,22 @@ export interface ExamCourseCatalogItem {
   subtitle: string;
   description: string;
   sourceUrl: string;
+  driveFileId?: string;
+  fileName?: string;
   isPublished: boolean;
   defaultEnrolled: boolean;
   sortOrder: number;
   updatedBy?: string;
   updatedAt?: FirestoreDateValue;
+}
+
+export interface ParsedExamQuestion {
+  id: string;
+  question: string;
+  options: string[]; // 4 options when Opt5 is empty/missing; 5 options when Opt5 is populated
+  ans: string;
+  explanation: string;
+  stem: string;
 }
 
 export interface ExamControlItem {
@@ -182,6 +194,11 @@ export interface ExamControlItem {
   examDate: string; // YYYY-MM-DD (kept in sync with runningDate for compatibility)
   startTime: string; // HH:mm
   endTime: string; // HH:mm
+  durationMinutes?: number;
+  marksPerQuestion?: number;
+  negativeMark?: number;
+  sheetName?: string;
+  questionCount?: number;
   syllabus: string;
   isPublished: boolean;
   updatedBy?: string;

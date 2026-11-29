@@ -288,18 +288,14 @@ export function SettingsView({
         <div className="flex flex-col gap-3 border-b border-slate-100 pb-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h2 className="font-display text-base font-semibold text-slate-900">
-              Global App Defaults (<span className="font-mono text-sm">appConfig/global</span>)
+              Global Config (<span className="font-mono text-sm">appConfig/global</span>)
             </h2>
-            <p className="mt-1 text-xs text-slate-500">
-              Controls default learner preferences, maintenance banner, and forced catalog sync.
-              {globalConfig.updatedBy && (
-                <span>
-                  {' '}
-                  · Updated by {globalConfig.updatedBy}
-                  {globalConfig.updatedAt ? ` (${formatDateTime(globalConfig.updatedAt)})` : ''}
-                </span>
-              )}
-            </p>
+            {globalConfig.updatedBy && (
+              <p className="mt-0.5 text-xs text-slate-500">
+                Updated by {globalConfig.updatedBy}
+                {globalConfig.updatedAt ? ` (${formatDateTime(globalConfig.updatedAt)})` : ''}
+              </p>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -425,20 +421,11 @@ export function SettingsView({
       {/* Firestore Security Rule Snippets */}
       <section className="rounded-xl border border-slate-200 bg-white p-6">
         <div className="flex flex-col gap-3 border-b border-slate-100 pb-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-start gap-2.5">
-            <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-indigo-600" />
-            <div>
-              <h2 className="font-display text-base font-semibold text-slate-900">
-                Firestore Security Rules Reference
-              </h2>
-              <p className="mt-0.5 text-xs text-slate-500">
-                Includes <span className="font-mono">contentCatalog</span>,{' '}
-                <span className="font-mono">examCourseCatalog</span>,{' '}
-                <span className="font-mono">examControls</span>, and{' '}
-                <span className="font-mono">appConfig</span> so signed-in learners can read and
-                only <span className="font-mono">isAdmin()</span> can write.
-              </p>
-            </div>
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="h-4 w-4 shrink-0 text-indigo-600" />
+            <h2 className="font-display text-base font-semibold text-slate-900">
+              Firestore Security Rules
+            </h2>
           </div>
 
           <button

@@ -31,6 +31,17 @@ import type {
   QbAnalyticsResult,
   UserProfile,
 } from '../../types/memorizer';
+import {
+  EXCEL_TABLE,
+  EXCEL_TABLE_WRAPPER,
+  EXCEL_TBODY,
+  EXCEL_TD,
+  EXCEL_TD_INDEX,
+  EXCEL_TH,
+  EXCEL_TH_INDEX,
+  EXCEL_THEAD_ROW,
+  EXCEL_TR,
+} from '../../utils/excelStyles';
 import { formatDateTime, formatDuration } from '../../utils/firestore';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { StatusBadge } from '../StatusBadge';
@@ -210,30 +221,32 @@ export function CatalogItemAnalyticsDrawer({
                     No learners have enrolled in or synced words for this course yet.
                   </div>
                 ) : (
-                  <div className="overflow-hidden rounded-xl border border-slate-200">
-                    <table className="w-full border-collapse text-left text-xs">
+                  <div className={EXCEL_TABLE_WRAPPER}>
+                    <table className={EXCEL_TABLE}>
                       <thead>
-                        <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
-                          <th className="px-4 py-2.5 font-medium">Learner</th>
-                          <th className="px-4 py-2.5 font-medium">Enrolled</th>
-                          <th className="px-4 py-2.5 text-right font-medium">Known</th>
-                          <th className="px-4 py-2.5 text-right font-medium">Learning %</th>
+                        <tr className={EXCEL_THEAD_ROW}>
+                          <th className={EXCEL_TH_INDEX}>#</th>
+                          <th className={EXCEL_TH}>Learner</th>
+                          <th className={EXCEL_TH}>Enrolled</th>
+                          <th className={`${EXCEL_TH} text-right`}>Known</th>
+                          <th className={`${EXCEL_TH} text-right`}>%</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {courseStats.users.map((u) => (
-                          <tr key={u.uid} className="hover:bg-slate-50/60">
-                            <td className="px-4 py-2.5">
+                      <tbody className={EXCEL_TBODY}>
+                        {courseStats.users.map((u, idx) => (
+                          <tr key={u.uid} className={EXCEL_TR}>
+                            <td className={EXCEL_TD_INDEX}>{idx + 1}</td>
+                            <td className={EXCEL_TD}>
                               <p className="font-medium text-slate-900">{u.displayName}</p>
                               <p className="truncate text-[11px] text-slate-500">{u.email}</p>
                             </td>
-                            <td className="px-4 py-2.5 font-mono text-[11px] text-slate-500 tabular-nums">
+                            <td className={`${EXCEL_TD} font-mono text-[11px] text-slate-500 tabular-nums whitespace-nowrap`}>
                               {formatDateTime(u.enrolledAt)}
                             </td>
-                            <td className="px-4 py-2.5 text-right font-mono text-slate-700 tabular-nums">
+                            <td className={`${EXCEL_TD} text-right font-mono text-slate-700 tabular-nums whitespace-nowrap`}>
                               {u.knowCount}/{u.totalWords}
                             </td>
-                            <td className="px-4 py-2.5 text-right font-mono font-semibold text-indigo-700 tabular-nums">
+                            <td className={`${EXCEL_TD} text-right font-mono font-semibold text-indigo-700 tabular-nums whitespace-nowrap`}>
                               {u.learningPercent}%
                             </td>
                           </tr>
@@ -269,34 +282,36 @@ export function CatalogItemAnalyticsDrawer({
                   Readers ({bookStats.users.length})
                 </h4>
                 {bookStats.users.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-500">
-                    No users have synced reading progress for this e-book yet.
+                  <div className="rounded-lg border border-slate-200 p-8 text-center text-xs text-slate-500">
+                    No readers yet.
                   </div>
                 ) : (
-                  <div className="overflow-hidden rounded-xl border border-slate-200">
-                    <table className="w-full border-collapse text-left text-xs">
+                  <div className={EXCEL_TABLE_WRAPPER}>
+                    <table className={EXCEL_TABLE}>
                       <thead>
-                        <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
-                          <th className="px-4 py-2.5 font-medium">Reader</th>
-                          <th className="px-4 py-2.5 text-right font-medium">Pages</th>
-                          <th className="px-4 py-2.5 text-right font-medium">Progress</th>
-                          <th className="px-4 py-2.5 text-right font-medium">Last Read</th>
+                        <tr className={EXCEL_THEAD_ROW}>
+                          <th className={EXCEL_TH_INDEX}>#</th>
+                          <th className={EXCEL_TH}>Reader</th>
+                          <th className={`${EXCEL_TH} text-right`}>Pages</th>
+                          <th className={`${EXCEL_TH} text-right`}>Progress</th>
+                          <th className={`${EXCEL_TH} text-right`}>Last Read</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {bookStats.users.map((r) => (
-                          <tr key={r.uid} className="hover:bg-slate-50/60">
-                            <td className="px-4 py-2.5">
+                      <tbody className={EXCEL_TBODY}>
+                        {bookStats.users.map((r, idx) => (
+                          <tr key={r.uid} className={EXCEL_TR}>
+                            <td className={EXCEL_TD_INDEX}>{idx + 1}</td>
+                            <td className={EXCEL_TD}>
                               <p className="font-medium text-slate-900">{r.displayName}</p>
                               <p className="truncate text-[11px] text-slate-500">{r.email}</p>
                             </td>
-                            <td className="px-4 py-2.5 text-right font-mono text-slate-700 tabular-nums">
+                            <td className={`${EXCEL_TD} text-right font-mono text-slate-700 tabular-nums whitespace-nowrap`}>
                               {r.lastReadPage}/{r.totalPages || '—'}
                             </td>
-                            <td className="px-4 py-2.5 text-right font-mono font-semibold text-indigo-700 tabular-nums">
+                            <td className={`${EXCEL_TD} text-right font-mono font-semibold text-indigo-700 tabular-nums whitespace-nowrap`}>
                               {r.progressPercent}%
                             </td>
-                            <td className="px-4 py-2.5 text-right font-mono text-[11px] text-slate-500 tabular-nums">
+                            <td className={`${EXCEL_TD} text-right font-mono text-[11px] text-slate-500 tabular-nums whitespace-nowrap`}>
                               {formatDateTime(r.updatedAt)}
                             </td>
                           </tr>
@@ -338,34 +353,36 @@ export function CatalogItemAnalyticsDrawer({
                   Learner Practice Breakdown ({qbStats.users.length})
                 </h4>
                 {qbStats.users.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-500">
-                    No question bank practice records match this bank yet.
+                  <div className="rounded-lg border border-slate-200 p-8 text-center text-xs text-slate-500">
+                    No practice records yet.
                   </div>
                 ) : (
-                  <div className="overflow-hidden rounded-xl border border-slate-200">
-                    <table className="w-full border-collapse text-left text-xs">
+                  <div className={EXCEL_TABLE_WRAPPER}>
+                    <table className={EXCEL_TABLE}>
                       <thead>
-                        <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
-                          <th className="px-4 py-2.5 font-medium">Learner</th>
-                          <th className="px-4 py-2.5 text-right font-medium">Answered</th>
-                          <th className="px-4 py-2.5 text-right font-medium">Correct</th>
-                          <th className="px-4 py-2.5 text-right font-medium">Accuracy</th>
+                        <tr className={EXCEL_THEAD_ROW}>
+                          <th className={EXCEL_TH_INDEX}>#</th>
+                          <th className={EXCEL_TH}>Learner</th>
+                          <th className={`${EXCEL_TH} text-right`}>Answered</th>
+                          <th className={`${EXCEL_TH} text-right`}>Correct</th>
+                          <th className={`${EXCEL_TH} text-right`}>Accuracy</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {qbStats.users.map((p) => (
-                          <tr key={p.uid} className="hover:bg-slate-50/60">
-                            <td className="px-4 py-2.5">
+                      <tbody className={EXCEL_TBODY}>
+                        {qbStats.users.map((p, idx) => (
+                          <tr key={p.uid} className={EXCEL_TR}>
+                            <td className={EXCEL_TD_INDEX}>{idx + 1}</td>
+                            <td className={EXCEL_TD}>
                               <p className="font-medium text-slate-900">{p.displayName}</p>
                               <p className="truncate text-[11px] text-slate-500">{p.email}</p>
                             </td>
-                            <td className="px-4 py-2.5 text-right font-mono text-slate-700 tabular-nums">
+                            <td className={`${EXCEL_TD} text-right font-mono text-slate-700 tabular-nums`}>
                               {p.answeredCount}
                             </td>
-                            <td className="px-4 py-2.5 text-right font-mono text-slate-700 tabular-nums">
+                            <td className={`${EXCEL_TD} text-right font-mono text-slate-700 tabular-nums`}>
                               {p.correctCount}
                             </td>
-                            <td className="px-4 py-2.5 text-right font-mono font-semibold text-emerald-700 tabular-nums">
+                            <td className={`${EXCEL_TD} text-right font-mono font-semibold text-emerald-700 tabular-nums`}>
                               {p.accuracyPercent}%
                             </td>
                           </tr>
@@ -608,39 +625,41 @@ export function ExamAnalyticsDrawer({ target, users, onClose }: ExamAnalyticsDra
 
               {tab === 'participants' && (
                 analytics.participants.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-500">
-                    No exam attempts recorded yet.
+                  <div className="rounded-lg border border-slate-200 p-8 text-center text-xs text-slate-500">
+                    No exam attempts yet.
                   </div>
                 ) : (
-                  <div className="overflow-hidden rounded-xl border border-slate-200">
-                    <table className="w-full border-collapse text-left text-xs">
+                  <div className={EXCEL_TABLE_WRAPPER}>
+                    <table className={EXCEL_TABLE}>
                       <thead>
-                        <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
-                          <th className="px-4 py-2.5 font-medium">Participant</th>
-                          <th className="px-4 py-2.5 text-right font-medium">Marks</th>
-                          <th className="px-4 py-2.5 font-medium">Result</th>
-                          <th className="px-4 py-2.5 text-right font-medium">Attempted</th>
+                        <tr className={EXCEL_THEAD_ROW}>
+                          <th className={EXCEL_TH_INDEX}>#</th>
+                          <th className={EXCEL_TH}>Participant</th>
+                          <th className={`${EXCEL_TH} text-right`}>Marks</th>
+                          <th className={EXCEL_TH}>Result</th>
+                          <th className={`${EXCEL_TH} text-right`}>Attempted</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-100">
+                      <tbody className={EXCEL_TBODY}>
                         {analytics.participants.map((p, idx) => (
-                          <tr key={`${p.uid}-${idx}`} className="hover:bg-slate-50/60">
-                            <td className="px-4 py-2.5">
+                          <tr key={`${p.uid}-${idx}`} className={EXCEL_TR}>
+                            <td className={EXCEL_TD_INDEX}>{idx + 1}</td>
+                            <td className={EXCEL_TD}>
                               <p className="font-medium text-slate-900">{p.displayName}</p>
                               <p className="truncate text-[11px] text-slate-500">
                                 {p.email} · {p.examTitle}
                               </p>
                             </td>
-                            <td className="px-4 py-2.5 text-right font-mono text-slate-800 tabular-nums">
+                            <td className={`${EXCEL_TD} text-right font-mono text-slate-800 tabular-nums whitespace-nowrap`}>
                               {p.obtainedMarks}/{p.totalMarks} ({p.scorePercent}%)
                             </td>
-                            <td className="px-4 py-2.5">
+                            <td className={`${EXCEL_TD} whitespace-nowrap`}>
                               <StatusBadge
                                 tone={p.passed ? 'passed' : 'failed'}
                                 label={p.passed ? 'Passed' : 'Failed'}
                               />
                             </td>
-                            <td className="px-4 py-2.5 text-right font-mono text-[11px] text-slate-500 tabular-nums">
+                            <td className={`${EXCEL_TD} text-right font-mono text-[11px] text-slate-500 tabular-nums whitespace-nowrap`}>
                               {formatDateTime(p.attemptedAt)}
                             </td>
                           </tr>
@@ -653,26 +672,28 @@ export function ExamAnalyticsDrawer({ target, users, onClose }: ExamAnalyticsDra
 
               {tab === 'enrolled' && (
                 analytics.enrolledUsers.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-500">
-                    No users enrolled in this exam course yet.
+                  <div className="rounded-lg border border-slate-200 p-8 text-center text-xs text-slate-500">
+                    No enrolled users yet.
                   </div>
                 ) : (
-                  <div className="overflow-hidden rounded-xl border border-slate-200">
-                    <table className="w-full border-collapse text-left text-xs">
+                  <div className={EXCEL_TABLE_WRAPPER}>
+                    <table className={EXCEL_TABLE}>
                       <thead>
-                        <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
-                          <th className="px-4 py-2.5 font-medium">Learner</th>
-                          <th className="px-4 py-2.5 text-right font-medium">Enrolled Date</th>
+                        <tr className={EXCEL_THEAD_ROW}>
+                          <th className={EXCEL_TH_INDEX}>#</th>
+                          <th className={EXCEL_TH}>Learner</th>
+                          <th className={`${EXCEL_TH} text-right`}>Enrolled Date</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {analytics.enrolledUsers.map((u) => (
-                          <tr key={u.uid} className="hover:bg-slate-50/60">
-                            <td className="px-4 py-2.5">
+                      <tbody className={EXCEL_TBODY}>
+                        {analytics.enrolledUsers.map((u, idx) => (
+                          <tr key={u.uid} className={EXCEL_TR}>
+                            <td className={EXCEL_TD_INDEX}>{idx + 1}</td>
+                            <td className={EXCEL_TD}>
                               <p className="font-medium text-slate-900">{u.displayName}</p>
                               <p className="truncate text-[11px] text-slate-500">{u.email}</p>
                             </td>
-                            <td className="px-4 py-2.5 text-right font-mono text-[11px] text-slate-500 tabular-nums">
+                            <td className={`${EXCEL_TD} text-right font-mono text-[11px] text-slate-500 tabular-nums whitespace-nowrap`}>
                               {formatDateTime(u.enrolledAt)}
                             </td>
                           </tr>
@@ -686,38 +707,36 @@ export function ExamAnalyticsDrawer({ target, users, onClose }: ExamAnalyticsDra
               {tab === 'leaderboard' && (
                 target.kind === 'exam' ? (
                   examLeaderboard.length === 0 ? (
-                    <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-500">
-                      No leaderboard entries for this exam yet.
+                    <div className="rounded-lg border border-slate-200 p-8 text-center text-xs text-slate-500">
+                      No leaderboard entries yet.
                     </div>
                   ) : (
-                    <div className="overflow-hidden rounded-xl border border-slate-200">
-                      <table className="w-full border-collapse text-left text-xs">
+                    <div className={EXCEL_TABLE_WRAPPER}>
+                      <table className={EXCEL_TABLE}>
                         <thead>
-                          <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
-                            <th className="px-3 py-2.5 font-medium">#</th>
-                            <th className="px-3 py-2.5 font-medium">Participant</th>
-                            <th className="px-3 py-2.5 text-right font-medium">Marks</th>
-                            <th className="px-3 py-2.5 text-right font-medium">Time</th>
-                            <th className="px-3 py-2.5 text-right font-medium">Remove</th>
+                          <tr className={EXCEL_THEAD_ROW}>
+                            <th className={EXCEL_TH_INDEX}>#</th>
+                            <th className={EXCEL_TH}>Participant</th>
+                            <th className={`${EXCEL_TH} text-right`}>Marks</th>
+                            <th className={`${EXCEL_TH} text-right`}>Time</th>
+                            <th className={`${EXCEL_TH} text-right`}>Action</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-100">
+                        <tbody className={EXCEL_TBODY}>
                           {examLeaderboard.map((entry, idx) => (
-                            <tr key={entry.userId} className="hover:bg-slate-50/60">
-                              <td className="px-3 py-2.5 font-mono text-slate-500 tabular-nums">
-                                {idx + 1}
-                              </td>
-                              <td className="px-3 py-2.5">
+                            <tr key={entry.userId} className={EXCEL_TR}>
+                              <td className={EXCEL_TD_INDEX}>{idx + 1}</td>
+                              <td className={EXCEL_TD}>
                                 <p className="font-medium text-slate-900">{entry.participantName}</p>
                                 <p className="font-mono text-[11px] text-slate-400">{entry.userId}</p>
                               </td>
-                              <td className="px-3 py-2.5 text-right font-mono font-semibold text-slate-800 tabular-nums">
+                              <td className={`${EXCEL_TD} text-right font-mono font-semibold text-slate-800 tabular-nums whitespace-nowrap`}>
                                 {entry.obtainedMarks}/{entry.totalMarks}
                               </td>
-                              <td className="px-3 py-2.5 text-right font-mono text-slate-500 tabular-nums">
+                              <td className={`${EXCEL_TD} text-right font-mono text-slate-500 tabular-nums whitespace-nowrap`}>
                                 {formatDuration(entry.durationSecondsUsed)}
                               </td>
-                              <td className="px-3 py-2.5 text-right">
+                              <td className={`${EXCEL_TD} text-right`}>
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -726,8 +745,8 @@ export function ExamAnalyticsDrawer({ target, users, onClose }: ExamAnalyticsDra
                                       name: entry.participantName,
                                     })
                                   }
-                                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-red-50 hover:text-red-600"
-                                  title="Remove invalid leaderboard entry"
+                                  className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-white text-slate-400 hover:bg-red-50 hover:text-red-600"
+                                  title="Remove entry"
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
                                 </button>
@@ -739,40 +758,38 @@ export function ExamAnalyticsDrawer({ target, users, onClose }: ExamAnalyticsDra
                     </div>
                   )
                 ) : courseLeaderboard.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-500">
+                  <div className="rounded-lg border border-slate-200 p-8 text-center text-xs text-slate-500">
                     No course leaderboard entries yet.
                   </div>
                 ) : (
-                  <div className="overflow-hidden rounded-xl border border-slate-200">
-                    <table className="w-full border-collapse text-left text-xs">
+                  <div className={EXCEL_TABLE_WRAPPER}>
+                    <table className={EXCEL_TABLE}>
                       <thead>
-                        <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
-                          <th className="px-3 py-2.5 font-medium">#</th>
-                          <th className="px-3 py-2.5 font-medium">Participant</th>
-                          <th className="px-3 py-2.5 text-right font-medium">Total Marks</th>
-                          <th className="px-3 py-2.5 text-right font-medium">Accuracy</th>
-                          <th className="px-3 py-2.5 text-right font-medium">Remove</th>
+                        <tr className={EXCEL_THEAD_ROW}>
+                          <th className={EXCEL_TH_INDEX}>#</th>
+                          <th className={EXCEL_TH}>Participant</th>
+                          <th className={`${EXCEL_TH} text-right`}>Total Marks</th>
+                          <th className={`${EXCEL_TH} text-right`}>Accuracy</th>
+                          <th className={`${EXCEL_TH} text-right`}>Action</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-100">
+                      <tbody className={EXCEL_TBODY}>
                         {courseLeaderboard.map((entry, idx) => (
-                          <tr key={entry.userId} className="hover:bg-slate-50/60">
-                            <td className="px-3 py-2.5 font-mono text-slate-500 tabular-nums">
-                              {idx + 1}
-                            </td>
-                            <td className="px-3 py-2.5">
+                          <tr key={entry.userId} className={EXCEL_TR}>
+                            <td className={EXCEL_TD_INDEX}>{idx + 1}</td>
+                            <td className={EXCEL_TD}>
                               <p className="font-medium text-slate-900">{entry.participantName}</p>
                               <p className="font-mono text-[11px] text-slate-400">
                                 {entry.examsParticipated} exam(s)
                               </p>
                             </td>
-                            <td className="px-3 py-2.5 text-right font-mono font-semibold text-slate-800 tabular-nums">
+                            <td className={`${EXCEL_TD} text-right font-mono font-semibold text-slate-800 tabular-nums whitespace-nowrap`}>
                               {entry.totalObtainedMarks}/{entry.totalPossibleMarks}
                             </td>
-                            <td className="px-3 py-2.5 text-right font-mono text-emerald-700 tabular-nums">
+                            <td className={`${EXCEL_TD} text-right font-mono text-emerald-700 tabular-nums whitespace-nowrap`}>
                               {entry.avgAccuracyPercent.toFixed(1)}%
                             </td>
-                            <td className="px-3 py-2.5 text-right">
+                            <td className={`${EXCEL_TD} text-right`}>
                               <button
                                 type="button"
                                 onClick={() =>
@@ -781,8 +798,8 @@ export function ExamAnalyticsDrawer({ target, users, onClose }: ExamAnalyticsDra
                                     name: entry.participantName,
                                   })
                                 }
-                                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-red-50 hover:text-red-600"
-                                title="Remove invalid leaderboard entry"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-white text-slate-400 hover:bg-red-50 hover:text-red-600"
+                                title="Remove entry"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </button>

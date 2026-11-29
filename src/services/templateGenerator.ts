@@ -203,33 +203,23 @@ export function downloadQbTemplate(format: 'xlsx' | 'csv') {
 export const EXAM_COURSES_HEADERS = [
   'CourseId',
   'CourseTitle',
-  'Subtitle',
   'Description',
-  'SourceUrl',
-  'Enrolled',
 ];
 
 export const EXAM_ROUTINE_HEADERS = [
-  'Serial',
-  'Course',
+  'CourseID',
   'ExamTitle',
   'Subject',
-  'Status',
   'RunningDate',
-  'StartTime',
-  'EndTime',
   'Duration',
   'MarksPerQuestion',
   'NegativeMark',
-  'PassMarks',
   'Syllabus',
   'SheetName',
 ];
 
 export const EXAM_QUESTIONS_HEADERS = [
   'Id',
-  'ExamTitle',
-  'Subject',
   'Question',
   'Opt1',
   'Opt2',
@@ -239,7 +229,6 @@ export const EXAM_QUESTIONS_HEADERS = [
   'Ans',
   'Explanation',
   'Stem',
-  'Marks',
 ];
 
 export const EXAM_CSV_HEADERS = [
@@ -269,43 +258,30 @@ export function downloadExamMultiSheetTemplate() {
     {
       CourseId: 'bcs_47_preliminary',
       CourseTitle: 'BCS 47th Preliminary Model Batch',
-      Subtitle: 'Subject-wise Live & Practice Exams',
       Description: 'Full routine covering English, Bangla, and General Knowledge.',
-      SourceUrl: '',
-      Enrolled: 'TRUE',
     },
   ];
 
   const routineRows = [
     {
-      Serial: 1,
-      Course: 'bcs_47_preliminary',
+      CourseID: 'bcs_47_preliminary',
       ExamTitle: 'BCS 47 English Grammar Test 01',
       Subject: 'English',
-      Status: 'Running',
       RunningDate: today,
-      StartTime: '20:00',
-      EndTime: '21:00',
       Duration: 30,
       MarksPerQuestion: 1,
       NegativeMark: 0.5,
-      PassMarks: 12,
       Syllabus: 'Parts of Speech, Clauses, Voice, Narration, Idioms',
       SheetName: 'BCS_Eng_01',
     },
     {
-      Serial: 2,
-      Course: 'bcs_47_preliminary',
+      CourseID: 'bcs_47_preliminary',
       ExamTitle: 'BCS 47 বাংলা সাহিত্য ও ব্যাকরণ ০১',
       Subject: 'Bangla',
-      Status: 'Upcoming',
       RunningDate: upcomingDate,
-      StartTime: '20:00',
-      EndTime: '21:00',
       Duration: 30,
       MarksPerQuestion: 1,
       NegativeMark: 0.5,
-      PassMarks: 12,
       Syllabus: 'সমাস, কারক, বাংলা বাগধারা ও বানান শুদ্ধি',
       SheetName: 'BCS_Ban_01',
     },
@@ -314,8 +290,6 @@ export function downloadExamMultiSheetTemplate() {
   const engQuestions = [
     {
       Id: 1,
-      ExamTitle: 'BCS 47 English Grammar Test 01',
-      Subject: 'English',
       Question: 'Identify the correct passive form of "Who taught you English?"',
       Opt1: 'By whom were you taught English?',
       Opt2: 'By whom was you taught English?',
@@ -325,12 +299,9 @@ export function downloadExamMultiSheetTemplate() {
       Ans: 'A',
       Explanation: 'Interrogative "Who" changes to "By whom" with plural auxiliary "were" for "you".',
       Stem: '',
-      Marks: 1,
     },
     {
       Id: 2,
-      ExamTitle: 'BCS 47 English Grammar Test 01',
-      Subject: 'English',
       Question: 'The phrase "once in a blue moon" means:',
       Opt1: 'Very frequently',
       Opt2: 'Very rarely',
@@ -340,15 +311,24 @@ export function downloadExamMultiSheetTemplate() {
       Ans: 'B',
       Explanation: '"Once in a blue moon" is an idiom meaning something that happens very rarely.',
       Stem: '',
-      Marks: 1,
+    },
+    {
+      Id: 3,
+      Question: 'Which of the following words is spelled correctly? (5-option sample)',
+      Opt1: 'Accomodation',
+      Opt2: 'Acommodation',
+      Opt3: 'Accommodation',
+      Opt4: 'Accommadation',
+      Opt5: 'Acomodation',
+      Ans: 'C',
+      Explanation: 'Accommodation has double "c" and double "m".',
+      Stem: '',
     },
   ];
 
   const banQuestions = [
     {
       Id: 1,
-      ExamTitle: 'BCS 47 বাংলা সাহিত্য ও ব্যাকরণ ০১',
-      Subject: 'Bangla',
       Question: '"অগ্নি" শব্দের সমার্থক শব্দ কোনটি?',
       Opt1: 'পাবক',
       Opt2: 'সলিল',
@@ -358,7 +338,6 @@ export function downloadExamMultiSheetTemplate() {
       Ans: 'A',
       Explanation: 'পাবক, অনল, বহ্নি, হুতাশন হলো অগ্নির সমার্থক শব্দ।',
       Stem: '',
-      Marks: 1,
     },
   ];
 
